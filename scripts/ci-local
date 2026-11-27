@@ -1,0 +1,104 @@
+#!/usr/bin/env -S python3 -I
+"""Every test layer, run locally: lint, typecheck, unit, smoke, end-to-end.
+
+Reports one JSON line per layer and per tool to $LOCAL_CI_REPORT (the contract is in
+~/.claude/agent-skills/scripts/local_ci.py's docstring); without it, prints them.
+Smoke and end-to-end run a wheel built from this checkout and installed in a throwaway venv.
+Load is dropped: postbundle is a local CLI with no service (docs/architecture.md, Testing).
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# A project environment set in the shell would make uv install into someone else's venv.
+ENV = {k: v for k, v in os.environ.items() if k not in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV")}
+
+
+def report(entry: dict) -> None:
+    line = json.dumps(entry)
+    path = os.environ.get("LOCAL_CI_REPORT")
+    if path:
+        with open(path, "a") as f:
+            f.write(line + "\n")
+    print(line, flush=True)
+
+
+def run(cmd: list[str], env: dict | None = None) -> bool:
+    print("$", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=ROOT, env=env or ENV).returncode == 0
+
+
+def failures(junit: Path) -> list[str]:
+    if not junit.exists():
+        return []
+    # Our own pytest run wrote this file in a private temp dir: trusted input.
+    cases = ET.parse(junit).getroot().iter("testcase")  # nosemgrep
+    return [
+        f"{c.get('classname')}::{c.get('name')}"
+        for c in cases
+        if c.find("failure") is not None or c.find("error") is not None
+    ]
+
+
+def layer(name: str, cmd: list[str], env: dict | None = None, junit: Path | None = None) -> bool:
+    start = time.monotonic()
+    passed = run(cmd, env)
+    entry = {"layer": name, "passed": passed, "duration_seconds": round(time.monotonic() - start, 2)}
+    if junit and not passed:
+        entry["failures"] = failures(junit)
+    report(entry)
+    return passed
+
+
+def tool_version(cmd: list[str]) -> str:
+    out = subprocess.run(cmd, capture_output=True, text=True, env=ENV).stdout
+    return out.split()[1] if out else "missing"
+
+
+def main() -> int:
+    report({"tool": "uv", "version": tool_version(["uv", "--version"])})
+    if not run(["uv", "sync", "--frozen"]):
+        return 1
+    report({"tool": "python", "version": tool_version(["uv", "run", "python", "--version"])})
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+
+        def pytest(name: str, path: str, env: dict | None = None) -> bool:
+            junit = tmp_path / f"{name}.xml"
+            cmd = ["uv", "run", "pytest", "-q", path, f"--junitxml={junit}"]
+            return layer(name, cmd, env, junit)
+
+        results = [
+            layer("lint", ["uv", "run", "ruff", "check", "."])
+            and layer("format", ["uv", "run", "ruff", "format", "--check", "."]),
+            layer("typecheck", ["uv", "run", "mypy"]),
+            pytest("unit", "tests/unit"),
+        ]
+        venv = tmp_path / "venv"
+        installed = (
+            run(["uv", "build", "--wheel", "--out-dir", str(tmp_path / "dist")])
+            and run(["uv", "venv", "--quiet", str(venv)])
+            and run(["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python"),
+                     *map(str, (tmp_path / "dist").glob("*.whl"))])
+        )
+        if not installed:
+            report({"layer": "install", "passed": False, "duration_seconds": 0})
+            return 1
+        system_env = ENV | {"POSTBUNDLE_BIN": str(venv / "bin" / "postbundle")}
+        results += [
+            pytest("smoke", "tests/smoke", system_env),
+            pytest("e2e", "tests/e2e", system_env),
+        ]
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

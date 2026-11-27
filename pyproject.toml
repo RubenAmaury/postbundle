@@ -1,0 +1,51 @@
+[project]
+name = "postbundle"
+version = "0.0.0"
+description = "Posts a bundle of videos, shorts, images and text to YouTube, Instagram and TikTok, as drafts, scheduled posts or posts, from your coding agent over MCP or from the terminal."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Rubén Melo" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = ["mcp>=2.3,<3"]
+
+[project.urls]
+Repository = "https://github.com/RubenAmaury/postbundle"
+Issues = "https://github.com/RubenAmaury/postbundle/issues"
+
+[project.scripts]
+postbundle = "postbundle.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.4",
+    "ruff>=0.6",
+    "mypy>=1.13",
+    "anyio>=4.16.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]  # smoke and e2e run the installed command: scripts/ci-local
+timeout = 60  # seconds per test: a hung MCP server fails instead of stalling the suite

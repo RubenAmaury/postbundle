@@ -1,0 +1,61 @@
+name: ci
+
+# The scanners, in one job. No test layer runs on GitHub: work lands on main after lint, typecheck and the unit tests,
+# and every layer runs locally before a version is released (ADR 0001, AGENTS.md "Branches and releases").
+# It runs on pull requests into main, which are Dependabot's, and on release pull requests into production, where it
+# is required beside local-ci, so a version whose scan is red is never merged, tagged or published.
+on:
+  pull_request:
+    branches: [main, production]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # A draft skips it and spends no minutes; marking it ready starts a run.
+  ci-ok:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # The range to scan runs from the pull request's base to its merge commit, the default checkout and GITHUB_SHA.
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: actionlint (workflows)
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT_IMAGE"
+        env:
+          ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      # The CLI image, not gitleaks-action: the action needs a license key on an organization's repo.
+      # scheduled.yml scans the full history weekly.
+      - name: gitleaks (commits from the base to the merge commit)
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE"
+          git --redact --no-banner --log-opts="$BASE_SHA..$GITHUB_SHA" .
+        env:
+          GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      - name: OSV-Scanner (lockfile)
+        uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+        with:
+          scan-args: |-
+            --lockfile=uv.lock
+      - name: Semgrep CE
+        run: >-
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE"
+          semgrep scan --metrics=off --error --config p/python
+        env:
+          SEMGREP_IMAGE: semgrep/semgrep:1.182.0@sha256:4a34048c04fef049f71665047f074cffb00cc3d89482f965a5cd151d589237af
+      - name: zizmor (workflows)
+        uses: zizmorcore/zizmor-action@53290badfa369cb0bf7ad16342cb62c2fa47ac7b # v0.8.0
+        with:
+          advanced-security: false
