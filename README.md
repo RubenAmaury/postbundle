@@ -40,7 +40,9 @@ postbundle post path/to/bundle
 postbundle status path/to/bundle
 ```
 
-Each video goes up as a private draft with its metadata, and both commands print its YouTube Studio link. So far a YouTube post can only be a draft: a bundle with a scheduled or public one is refused before anything is uploaded.
+Each video goes up with its metadata, and both commands print its YouTube Studio link and what the API cannot set (end screen, info cards, pinned comment) as steps with their own links. By default it is a private draft. With `mode: scheduled` it is private until `publish_at`, when YouTube makes it public by itself, with your Mac off. With `mode: public` it goes public (or `privacy: unlisted`) at once.
+
+YouTube shows a square or vertical video of up to three minutes as a Short; `postbundle plan` says which ones. A Short's thumbnail can only be set once YouTube has processed the video, so `post` waits up to five minutes for that. When a thumbnail cannot be set the video stays as it is, and running `post` again retries only the thumbnail.
 
 Run `post` again when a post failed or was cut short: it continues that upload and skips the posts already there. A post is `unknown` when the connection was lost at the very end and YouTube cannot say whether it has the video. Look in Studio, and only if it is not there run `postbundle post --retry-unknown path/to/bundle`.
 
@@ -139,8 +141,9 @@ A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle]
 - **Accounts** are `network:name`, listed in `~/.config/postbundle/config.toml` as `[accounts.<network>.<name>]` tables ([example](https://github.com/RubenAmaury/postbundle/blob/main/examples/config.toml)).
 - **Metadata** comes from `defaults`, then `networks`, then `accounts`, then the post itself; the last one that sets a field wins, and `null` clears it. `description` is the caption on Instagram and TikTok, hashtags included. `tags` are YouTube's; TikTok drafts list them as hashtags to paste.
 - **Variables** are names you choose under `variables` at any of those levels, written `{{name}}` in a title, description or tag. Quote a text that starts with one.
-- **Mode** is set on each post: `draft` (the default), `scheduled` (needs `publish_at`, with its timezone) or `public`. TikTok takes only drafts.
+- **Mode** is set on each post: `draft` (the default), `scheduled` (needs `publish_at`, in the future and with its timezone) or `public`. TikTok takes only drafts.
 - **Labels:** YouTube needs `made_for_kids` and `paid_placement`, so a YouTube post without them is an error; one line in `defaults` covers every post. An `ai_generated` you leave out is not declared, and `post` reminds you.
+- **Thumbnail:** `thumbnail` is the name of a JPEG or PNG under `assets`, of up to 50 MB, at least 640 px wide (for a Short, at least 640 px high). Only YouTube takes it, and YouTube asks for a verified account.
 - **Images for Instagram** need the asset's `public_url`: Instagram takes an image only from a public address.
 - `id` names the bundle in the record of what was posted, so keep it once you have posted.
 

@@ -32,12 +32,16 @@ class ProbeError(Exception):
 @dataclass(frozen=True)
 class Created:
     """A post as it is on the network. `notes` are what the creator still has to know or do.
-    `network_id` is None when the network has the post but did not say its ID."""
+    `network_id` is None when the network has the post but did not say its ID. `publish_at` is when
+    the network itself makes a `scheduled` one public. `unfinished`: something small is missing,
+    and the next `post` must call `create` again with the same checkpoint."""
 
     network_id: str | None
     url: str | None
     notes: list[str]
-    status: Literal["draft", "public"] = "draft"
+    status: Literal["draft", "scheduled", "public"] = "draft"
+    publish_at: datetime | None = None
+    unfinished: bool = False
 
 
 class PublishError(Exception):
@@ -85,8 +89,10 @@ class Publisher(Protocol):
         checkpoint: Checkpoint | None,
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
+        thumbnail: Path | None = None,
     ) -> Created:
-        """Creates the post, or finishes one an earlier run left at `checkpoint`.
+        """Creates the post, or finishes one an earlier run left at `checkpoint`. `path` is its
+        asset, and `thumbnail` the image at its `thumbnail_path`.
 
         `save` puts a new checkpoint in the journal before a step that must not be repeated blindly.
         Raises PublishError, or OutcomeUnknown while the network may have the post and cannot say;

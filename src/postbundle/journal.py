@@ -14,7 +14,9 @@ from pydantic import AwareDatetime, BaseModel, ValidationError
 from postbundle.bundle import PlannedPost
 from postbundle.ports import Checkpoint
 
-Status = Literal["not_posted", "uploading", "held", "draft", "public", "failed", "unknown"]
+Status = Literal[
+    "not_posted", "uploading", "held", "draft", "scheduled", "public", "failed", "unknown"
+]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -46,7 +48,8 @@ class PostStatus(BaseModel):
     """What the journal knows of a post. `held` waits here for `publish`, nothing is on the network
     yet; `publish_at` is the date it was given, and `missed` says that the date passed without it
     going out and that it waits for the creator to publish it or give it another. `draft` is on the
-    network, private; `public` is out. `failed` says why in `error` and is tried again by the next
+    network, private; `scheduled` too, and the network makes it public at `publish_at`, with this
+    computer off; `public` is out. `failed` says why in `error` and is tried again by the next
     `post` or `publish`; so is `uploading`, one that was cut short or is still going in another run.
     `unknown` may be on the network already. `notes` are what the creator has to know or do."""
 
@@ -83,6 +86,8 @@ class Journal:
             columns = [row[1] for row in self._db.execute("PRAGMA table_info(posts)")]
             if "held" not in columns:
                 self._db.execute("ALTER TABLE posts ADD COLUMN held TEXT")
+            if "publish_at" not in columns:
+                self._db.execute("ALTER TABLE posts ADD COLUMN publish_at TEXT")
         finally:
             self._db.execute("COMMIT")
 
@@ -113,7 +118,7 @@ class Journal:
     def _select(self, where: str, *values: str) -> list[tuple[str, PostStatus]]:
         rows = self._db.execute(
             "SELECT asset_path, account, status, network_id, url, error, notes, "
-            "json_extract(held, '$.post.publish_at'), bundle_id FROM posts "
+            "coalesce(json_extract(held, '$.post.publish_at'), publish_at), bundle_id FROM posts "
             f"WHERE {where} ORDER BY rowid",
             values,
         )
@@ -154,13 +159,16 @@ class Journal:
             (held and held.model_dump_json(), bundle_id, asset_path, account),
         )
 
-    def record(self, bundle_id: str, post: PostStatus) -> None:
-        """Writes the post's row. Its checkpoint and what it holds (with its date) stay."""
+    def record(self, bundle_id: str, post: PostStatus, finished: bool = False) -> None:
+        """Writes the post's row. Its checkpoint and what it holds (with its date) stay, unless it
+        is `finished`: in the same step, so that a crash cannot leave it looking unfinished."""
         self._db.execute(
             "INSERT INTO posts (bundle_id, asset_path, account, status, network_id, url, error, "
-            "notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "notes, publish_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT DO UPDATE SET status = excluded.status, network_id = excluded.network_id, "
             "url = excluded.url, error = excluded.error, notes = excluded.notes, "
+            "publish_at = excluded.publish_at, checkpoint = iif(?, NULL, checkpoint), "
+            "held = iif(?, NULL, held), "
             "updated_at = CURRENT_TIMESTAMP",
             (
                 bundle_id,
@@ -171,6 +179,12 @@ class Journal:
                 post.url,
                 post.error,
                 json.dumps(post.notes),
+                # Any other date is the one of what it holds.
+                post.publish_at.isoformat()
+                if post.publish_at and post.status == "scheduled"
+                else None,
+                finished,
+                finished,
             ),
         )
 

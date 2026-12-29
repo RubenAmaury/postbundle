@@ -37,6 +37,8 @@ class FakeYouTube(FakeServer):
     session_url: str | None = None  # where uploads go instead of here
     expired: set[int] = field(default_factory=set)  # upload sessions that are over
     access_token: int = 0
+    processing: list[str] = field(default_factory=list)  # what the next questions get, then done
+    thumbnails: dict[str, bytes] = field(default_factory=dict)
 
     def answer(self, request: Request) -> tuple[int, Any, dict[str, str]]:
         if request.path == "/token":
@@ -52,6 +54,13 @@ class FakeYouTube(FakeServer):
                 self.uploads.append(Upload(request.json, size_bytes))
                 location = self.session_url or f"{self.url}/session/{len(self.uploads) - 1}"
                 return 200, None, {"Location": location}
+            case "POST", "/upload/youtube/v3/thumbnails/set":
+                assert request.query["uploadType"] == "media"
+                self.thumbnails[request.query["videoId"]] = request.body
+                return 200, {}, {}
+            case "GET", "/youtube/v3/videos":
+                state = self.processing.pop(0) if self.processing else "succeeded"
+                return 200, {"items": [{"processingDetails": {"processingStatus": state}}]}, {}
             case "PUT", path if path.startswith("/session/"):
                 return self._put(int(path.rpartition("/")[2]), request)
             case "GET", "/youtube/v3/playlistItems":
@@ -110,6 +119,17 @@ class FakeYouTube(FakeServer):
                 assert page.status == 200
 
         return open_browser
+
+
+def manual_steps(index: int) -> list[str]:
+    """What the API cannot set on a video, as every post that is not made for kids says it."""
+    studio = f"https://studio.youtube.com/video/video-{index}"
+    return [
+        "If you want an end screen (the video needs 25 seconds) or info cards, add them in Studio: "
+        f"{studio}/editor",
+        "If you want a pinned comment, write and pin it in Studio once the video is out (a private "
+        f"one takes no comments): {studio}/comments",
+    ]
 
 
 def error(status: int, reason: str, message: str) -> tuple[int, Any]:

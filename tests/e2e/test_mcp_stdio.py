@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from fake_instagram import FakeInstagram
 from fake_tiktok import FakeTikTok, publish_id
-from fake_youtube import FakeYouTube
+from fake_youtube import FakeYouTube, manual_steps
 from mcp import Client, StdioServerParameters
 
 pytestmark = pytest.mark.anyio
@@ -101,7 +101,7 @@ async def test_an_mcp_client_posts_drafts_reads_their_status_and_publishes(
                 "publish_at": None,
                 "missed": False,
                 "error": None,
-                "notes": [],
+                "notes": manual_steps(0),
             },
             {
                 "asset_path": "long.mp4",

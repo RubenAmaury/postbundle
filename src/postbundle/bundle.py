@@ -1,4 +1,4 @@
-"""The core over a bundle: `validate` and `plan`. Neither uploads anything."""
+"""The core over a bundle: resolves its posts and checks them. Uploads nothing."""
 
 import re
 from pathlib import Path
@@ -25,7 +25,8 @@ from postbundle.ports import MediaInfo, MediaProbe, ProbeError
 
 
 class PlannedPost(Metadata):
-    """A post with its metadata resolved. `asset_path` is relative to the bundle, normalized."""
+    """A post with its metadata resolved. `asset_path` and `thumbnail_path` are relative to the
+    bundle, normalized. `short` is whether YouTube will show the video as a Short."""
 
     asset: str
     asset_path: str
@@ -34,6 +35,8 @@ class PlannedPost(Metadata):
     network: Network
     mode: Mode
     publish_at: AwareDatetime | None
+    thumbnail_path: str | None = None
+    short: bool | None = None
 
 
 class Validation(BaseModel):
@@ -48,12 +51,8 @@ class Plan(Validation):
     posts: list[PlannedPost]
 
 
-def validate(bundle: Path, probe: MediaProbe, config: Path) -> Validation:
-    result = plan(bundle, probe, config)
-    return Validation(valid=result.valid, errors=result.errors)
-
-
 def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
+    """Checks everything but dates in the past: those depend on the journal (`posting.plan`)."""
     try:
         manifest = load_manifest(bundle)
     except ManifestError as error:
@@ -75,13 +74,24 @@ def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
         check_account(account)
 
     media: dict[str, MediaInfo | RuleBroken] = {}  # each asset is probed once
+
+    def probed(path: str) -> MediaInfo:
+        if path not in media:
+            media[path] = _probe(bundle / path, probe)
+        info = media[path]
+        if isinstance(info, RuleBroken):
+            raise info
+        return info
+
     posts: list[PlannedPost] = []
+    planned: PlannedPost | None
     for post in manifest.posts:
         check_account(post.account, post.asset)
         broken: list[tuple[str, str]] = []
         metadata = _resolve(manifest, post, broken)
         broken += _check_mode(post, metadata)
         broken += rules.check_text(_network(post.account), metadata)
+        planned = None
         try:
             planned = _planned(bundle, manifest, post, metadata)
             if any(
@@ -91,12 +101,10 @@ def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
             posts.append(planned)
             if planned.asset_path.lower().endswith((".txt", ".md")):  # nothing to probe
                 raise RuleBroken(*rules.unsupported(planned.network, "text"))
-            if planned.asset_path not in media:
-                media[planned.asset_path] = _probe(bundle / planned.asset_path, probe)
-            info = media[planned.asset_path]
-            if isinstance(info, RuleBroken):
-                raise info
+            info = probed(planned.asset_path)
             broken += rules.check_media(planned.network, info)
+            if planned.network == "youtube" and info.kind == "video":
+                planned.short = rules.is_short(info)
             if (planned.network, info.kind, planned.public_url) == ("instagram", "image", None):
                 message = (
                     f"Instagram takes an image only from a public address: put the same JPEG "
@@ -106,6 +114,17 @@ def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
         except RuleBroken as error:
             broken.append((error.rule, error.message))
         errors += [_problem(rule, text, post.account, post.asset) for rule, text in broken]
+        if metadata.thumbnail is None or _network(post.account) != "youtube":
+            continue
+        broken = []
+        try:
+            path = _asset_path(bundle, manifest, metadata.thumbnail)
+            broken += rules.check_thumbnail(probed(path), planned.short if planned else None)
+            if planned:
+                planned.thumbnail_path = path
+        except RuleBroken as error:
+            broken.append((error.rule, error.message))
+        errors += [_problem(rule, text, post.account, metadata.thumbnail) for rule, text in broken]
     return Plan(valid=not errors, errors=errors, bundle_id=manifest.id, posts=posts)
 
 
@@ -173,16 +192,21 @@ def _check_mode(post: Post, metadata: Metadata) -> list[tuple[str, str]]:
     return broken
 
 
-def _planned(bundle: Path, manifest: Manifest, post: Post, metadata: Metadata) -> PlannedPost:
-    asset = manifest.assets.get(post.asset)
+def _asset_path(bundle: Path, manifest: Manifest, name: str) -> str:
+    """Relative to the bundle, normalized."""
+    asset = manifest.assets.get(name)
     if asset is None:
-        raise RuleBroken("unknown_asset", f"no asset is named {post.asset!r} under assets")
-    path = bundle_file(bundle, asset.path)
+        raise RuleBroken("unknown_asset", f"no asset is named {name!r} under assets")
+    return bundle_file(bundle, asset.path).relative_to(bundle.resolve()).as_posix()
+
+
+def _planned(bundle: Path, manifest: Manifest, post: Post, metadata: Metadata) -> PlannedPost:
+    path = _asset_path(bundle, manifest, post.asset)
     return PlannedPost(
         **metadata.model_dump(),
         asset=post.asset,
-        asset_path=path.relative_to(bundle.resolve()).as_posix(),
-        public_url=asset.public_url,
+        asset_path=path,
+        public_url=manifest.assets[post.asset].public_url,
         account=post.account,
         network=_network(post.account),
         mode=post.mode,

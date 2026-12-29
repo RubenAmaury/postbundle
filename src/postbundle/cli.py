@@ -114,19 +114,21 @@ def main(argv: list[str] | None = None) -> int:
 
 def _check_bundle(command: str, folder: Path) -> int:
     # Imported here so `version` and `doctor` start without pydantic.
-    from postbundle import bundle
+    from postbundle import posting, wiring
     from postbundle.ffprobe import Ffprobe
     from postbundle.manifest import Metadata
 
+    clock = wiring.SystemClock()
     if command == "validate":
-        validation = bundle.validate(folder, Ffprobe(), config_file())
+        validation = posting.validate(folder, Ffprobe(), config_file(), state_dir(), clock)
         if validation.valid:
             print("valid")
         return _print_errors(validation.errors)
-    plan = bundle.plan(folder, Ffprobe(), config_file())
+    plan = posting.plan(folder, Ffprobe(), config_file(), state_dir(), clock)
     for post in plan.posts:
         date = f"  {post.publish_at.isoformat()}" if post.publish_at else ""
-        _print(f"{post.asset} -> {post.account}  {post.mode}{date}")
+        short = "  Short" if post.short else ""
+        _print(f"{post.asset} -> {post.account}  {post.mode}{date}{short}")
         for field in Metadata.model_fields:
             value = getattr(post, field)
             if value is not None:

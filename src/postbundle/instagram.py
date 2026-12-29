@@ -126,6 +126,7 @@ class Instagram:
         checkpoint: Checkpoint | None,
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
+        thumbnail: Path | None = None,
     ) -> Created:
         publication = _Publication(self, post, path, dict(checkpoint or {}), save)
         try:

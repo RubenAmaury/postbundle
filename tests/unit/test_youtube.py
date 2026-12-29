@@ -3,12 +3,21 @@
 import logging
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fake_server import FakeClock, Fault, MemoryTokens
-from fake_youtube import MIB, REFRESH_TOKEN, FakeYouTube, error, without_token, youtube_at
+from fake_youtube import (
+    MIB,
+    REFRESH_TOKEN,
+    FakeYouTube,
+    error,
+    manual_steps,
+    without_token,
+    youtube_at,
+)
 
 from postbundle import youtube
 from postbundle.bundle import PlannedPost
@@ -51,6 +60,8 @@ class Rig:
         )
         self.tokens = MemoryTokens(es=REFRESH_TOKEN)
         self.checkpoint: Checkpoint | None = None
+        self.thumbnail = root / "cover.png"
+        self.thumbnail.write_bytes(b"a cover")
         self.new_process()
 
     def new_process(self) -> None:
@@ -61,7 +72,12 @@ class Rig:
             self.checkpoint = dict(checkpoint)
 
         return self.youtube.create(
-            post or draft(), self.asset, self.checkpoint, save, retry_unknown
+            post := post or draft(),
+            self.asset,
+            self.checkpoint,
+            save,
+            retry_unknown,
+            self.thumbnail if post.thumbnail_path else None,
         )
 
     def fail(self, post: PlannedPost | None = None) -> PublishError:
@@ -180,9 +196,9 @@ def test_a_lost_answer_to_the_last_chunk_creates_one_video(rig: Rig) -> None:
     ]
 
 
-def lose_the_connection_after_the_last_chunk(rig: Rig) -> None:
+def lose_the_connection_after_the_last_chunk(rig: Rig, post: PlannedPost | None = None) -> None:
     rig.fake.faults = [("PUT /session", "lose"), *[("PUT /session", "drop")] * 4]
-    error = rig.fail()
+    error = rig.fail(post)
     assert isinstance(error, OutcomeUnknown)
     assert rig.fake.uploads[0].video_id  # it is there, and nobody could tell
 
@@ -238,7 +254,7 @@ def test_the_next_run_resumes_an_upload_that_was_cut(fake: FakeYouTube, tmp_path
     assert len([r for r in fake.sent("PUT /session") if r.body]) == 3
 
 
-def cut_after_one_chunk(rig: Rig) -> None:
+def cut_after_one_chunk(rig: Rig, post: PlannedPost | None = None) -> None:
     """Ctrl-C, or the Mac going off, once the first chunk is up."""
     real_call = rig.youtube.call
 
@@ -249,7 +265,7 @@ def cut_after_one_chunk(rig: Rig) -> None:
 
     rig.youtube.call = call  # type: ignore[method-assign]
     with pytest.raises(KeyboardInterrupt):
-        rig.create()
+        rig.create(post)
 
 
 @pytest.mark.parametrize("change", ["title", "file"])
@@ -268,7 +284,8 @@ def test_a_cut_upload_starts_over_when_the_post_changed(
     created = rig.create(draft(title="Fixed"))
     assert fake.uploads[1].data == video
     assert fake.uploads[1].resource["snippet"]["title"] == "Fixed"
-    assert created == Created("video-1", "https://studio.youtube.com/video/video-1/edit", [])
+    url = "https://studio.youtube.com/video/video-1/edit"
+    assert created == Created("video-1", url, manual_steps(1))
 
 
 @pytest.mark.usefixtures("small_chunks")
@@ -369,11 +386,121 @@ def test_no_token_or_upload_address_is_logged(rig: Rig, caplog: pytest.LogCaptur
     assert "/session/" not in caplog.text
 
 
-def test_scheduled_and_public_posts_are_refused_for_now(rig: Rig) -> None:
-    assert rig.youtube.refusal(draft()) is None
-    for mode in ("scheduled", "public"):
-        refusal = rig.youtube.refusal(draft(mode=mode))
-        assert refusal and refusal[0] == "mode_unsupported" and mode in refusal[1]
+def test_a_scheduled_post_goes_up_private_with_its_date(rig: Rig) -> None:
+    created = rig.create(scheduled(datetime.fromisoformat("2026-12-30T09:00:00-05:00")))
+    status = rig.fake.uploads[0].resource["status"]
+    assert status["privacyStatus"] == "private"
+    assert datetime.fromisoformat(status["publishAt"]) == datetime(2026, 12, 30, 14, tzinfo=UTC)
+    assert created.status == "scheduled"
+    assert created.publish_at == datetime(2026, 12, 30, 14, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("privacy", ["public", "unlisted"])
+def test_only_a_public_post_goes_up_public_or_unlisted(rig: Rig, privacy: str) -> None:
+    created = rig.create(draft(mode="public", privacy=privacy))
+    status = rig.fake.uploads[0].resource["status"]
+    assert status["privacyStatus"] == privacy and "publishAt" not in status
+    assert (created.status, created.publish_at) == ("public", None)
+
+
+def test_privacy_alone_never_makes_a_video_public(rig: Rig) -> None:
+    rig.create(draft(privacy="public"))
+    assert rig.fake.uploads[0].resource["status"]["privacyStatus"] == "private"
+
+
+def scheduled(date: datetime = datetime(2026, 12, 29, 12, 10, tzinfo=UTC)) -> PlannedPost:
+    """By default ten minutes after the fake clock starts."""
+    return draft(mode="scheduled", publish_at=date, privacy="public")
+
+
+def test_a_date_that_passed_sends_nothing(rig: Rig) -> None:
+    """YouTube publishes a video with a past date at once."""
+    rig.clock.time += timedelta(minutes=10)
+    assert "passed" in str(rig.fail(scheduled()))
+    assert rig.fake.sent("POST /upload") == []
+
+
+@pytest.mark.usefixtures("small_chunks")
+def test_a_cut_upload_whose_date_passed_is_not_finished(fake: FakeYouTube, tmp_path: Path) -> None:
+    rig = Rig(fake, tmp_path, os.urandom(3 * MIB))
+    cut_after_one_chunk(rig, scheduled())
+    rig.new_process()
+    rig.clock.time += timedelta(hours=1)
+    failure = rig.fail(scheduled())
+    assert "passed" in str(failure) and not isinstance(failure, OutcomeUnknown)
+    assert fake.uploads[0].video_id is None
+
+
+def test_a_scheduled_video_that_arrived_is_found_after_its_date(rig: Rig) -> None:
+    lose_the_connection_after_the_last_chunk(rig, scheduled())
+    rig.clock.time += timedelta(hours=1)
+    assert rig.create(scheduled()).status == "scheduled"
+    assert len(rig.fake.uploads) == 1
+
+
+def test_an_edited_post_is_reported_as_it_went_up(rig: Rig) -> None:
+    lose_the_connection_after_the_last_chunk(rig, draft(mode="public", privacy="public"))
+    assert rig.create(draft()).status == "public"
+
+
+def test_the_thumbnail_of_a_long_video_is_set_at_once(rig: Rig) -> None:
+    created = rig.create(draft(thumbnail_path="cover.png"))
+    assert rig.fake.thumbnails == {"video-0": b"a cover"}
+    assert rig.fake.sent("GET /youtube/v3/videos") == []
+    assert (created.unfinished, created.notes) == (False, manual_steps(0))
+
+
+def test_the_thumbnail_of_a_short_waits_until_youtube_processed_it(rig: Rig) -> None:
+    rig.fake.processing = ["processing", "processing"]
+    rig.create(draft(thumbnail_path="cover.png", short=True))
+    assert rig.fake.thumbnails == {"video-0": b"a cover"}
+    assert [r.path for r in rig.fake.requests[-4:]] == [
+        *["/youtube/v3/videos"] * 3,
+        "/upload/youtube/v3/thumbnails/set",
+    ]
+    assert len(rig.clock.waits_seconds) == 2
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [("processing", "still processing"), ("failed", "could not process")],
+)
+def test_a_short_youtube_has_not_processed_keeps_its_thumbnail_for_the_next_run(
+    rig: Rig, state: str, message: str
+) -> None:
+    rig.fake.processing = [state] * 99
+    post = draft(thumbnail_path="cover.png", short=True)
+    created = rig.create(post)
+    assert created.unfinished and message in created.notes[0]
+    assert rig.fake.thumbnails == {}
+    assert sum(rig.clock.waits_seconds) <= 5 * 60
+
+    rig.fake.processing = []
+    assert not rig.create(post).unfinished
+    assert rig.fake.thumbnails == {"video-0": b"a cover"}
+    assert len(rig.fake.uploads) == 1
+
+
+def test_a_refused_thumbnail_does_not_fail_the_video(rig: Rig) -> None:
+    refusal = error(403, "forbidden", "The account cannot set thumbnails.")
+    rig.fake.faults = [("POST /thumbnails/set", refusal)]
+    post = draft(thumbnail_path="cover.png", playlist="PL1")
+    created = rig.create(post)
+    assert (created.network_id, created.unfinished) == ("video-0", True)
+    assert "The account cannot set thumbnails." in created.notes[0]
+    assert "https://studio.youtube.com/video/video-0/edit" in created.notes[0]
+
+    assert not rig.create(post).unfinished
+    assert len(rig.fake.uploads) == 1
+    assert len(rig.fake.sent("GET /youtube/v3/playlistItems")) == 1  # that part was done
+
+
+def test_what_the_api_cannot_set_is_a_manual_step_with_its_link(rig: Rig) -> None:
+    assert rig.create().notes == manual_steps(0)
+
+
+def test_a_video_made_for_kids_has_no_end_screens_cards_or_comments(rig: Rig) -> None:
+    assert rig.create(draft(made_for_kids=True)).notes == []
 
 
 def test_an_account_problem_says_how_to_fix_it(rig: Rig) -> None:

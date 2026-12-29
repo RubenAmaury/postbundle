@@ -141,6 +141,19 @@
           "description": "YouTube: ID of the playlist to add it to.",
           "title": "Playlist"
         },
+        "thumbnail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: name, under `assets`, of the JPEG or PNG to set as the thumbnail.",
+          "title": "Thumbnail"
+        },
         "privacy": {
           "anyOf": [
             {
@@ -294,6 +307,19 @@
           "description": "YouTube: ID of the playlist to add it to.",
           "title": "Playlist"
         },
+        "thumbnail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: name, under `assets`, of the JPEG or PNG to set as the thumbnail.",
+          "title": "Thumbnail"
+        },
         "privacy": {
           "anyOf": [
             {
@@ -402,6 +428,7 @@
         "paid_placement": null,
         "category": null,
         "playlist": null,
+        "thumbnail": null,
         "privacy": null,
         "variables": {}
       }

@@ -1,6 +1,6 @@
-"""The core's run loop: `post` creates a bundle's posts, or holds the ones their network has no
-drafts for; `publish` sends a held one; `run_due` sends those whose date has passed; `status` tells
-what became of them."""
+"""The core's run loop: `validate` and `plan` check a bundle and upload nothing; `post` creates its
+posts, or holds the ones their network has no drafts for; `publish` sends a held one; `run_due`
+sends those whose date has passed; `status` tells what became of them."""
 
 import hashlib
 import re
@@ -8,10 +8,11 @@ import shlex
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from postbundle.bundle import Plan, PlannedPost, Validation, plan
+from postbundle import bundle as core
+from postbundle.bundle import Plan, PlannedPost, Validation
 from postbundle.journal import AlreadyRunning, Held, Journal, PostStatus
 from postbundle.manifest import Network, Problem, RuleBroken, bundle_file
 from postbundle.ports import (
@@ -29,6 +30,7 @@ from postbundle.rules import NAMES
 TO_DO = ("not_posted", "held", "uploading", "failed", "unknown")
 MAYBE_OUT = ("uploading", "unknown")
 NOT_OUT = ("held", "uploading", "failed")
+DONE = ("draft", "scheduled", "public")
 
 LATE_AFTER = timedelta(hours=1)  # a post this far past its date is not sent by itself any more
 
@@ -53,6 +55,30 @@ class DueReport(Validation):
     posts: list[DuePost]
 
 
+def validate(
+    bundle: Path, probe: MediaProbe, config: Path, state: Path, clock: Clock
+) -> Validation:
+    result = plan(bundle, probe, config, state, clock)
+    return Validation(valid=result.valid, errors=result.errors)
+
+
+def plan(bundle: Path, probe: MediaProbe, config: Path, state: Path, clock: Clock) -> Plan:
+    """Every post of the bundle, and every rule broken. The journal is only read, when a date is
+    past, to tell a post still to be sent from one that went out."""
+    planned = core.plan(bundle, probe, config)
+    late = _late(planned.posts, {}, clock.now())
+    if planned.bundle_id is not None and late and (state / "journal.db").exists():
+        try:
+            with closing(Journal(state)) as journal:
+                rows = _by_key(journal, planned.bundle_id)
+            late = _late(planned.posts, rows, clock.now())
+        except (OSError, sqlite3.Error) as error:
+            late = [_journal_problem(state, error)]
+    planned.errors += late
+    planned.valid = not planned.errors
+    return planned
+
+
 def post(
     bundle: Path,
     probe: MediaProbe,
@@ -63,15 +89,21 @@ def post(
     retry_unknown: bool = False,
 ) -> Report:
     """Creates every post that is not there yet, or none when any of them could not be created."""
-    planned = plan(bundle, probe, config)
+    planned = core.plan(bundle, probe, config)
     if not planned.valid or planned.bundle_id is None:
         return _refused(planned.bundle_id, planned.errors)
     bundle_id = planned.bundle_id
 
     def run(journal: Journal) -> Report:
         rows = _by_key(journal, bundle_id)
-        to_do = [p for p in planned.posts if _status(rows, p).status in TO_DO]
-        if errors := _cannot_post(to_do, publishers):
+        to_do = [
+            p
+            for p in planned.posts
+            # One that is there and still has its checkpoint is unfinished (see `_create`).
+            if _status(rows, p).status in TO_DO
+            or journal.checkpoint(bundle_id, p.asset_path, p.account)
+        ]
+        if errors := _late(to_do, rows, clock.now()) + _cannot_post(to_do, publishers):
             return _refused(bundle_id, errors)
         for item in to_do:
             if publishers[item.network].holds(item):
@@ -136,7 +168,7 @@ def run_due(
 
 def status(bundle: Path, config: Path, state: Path, clock: Clock) -> Report:
     """What the journal has on each post of the bundle. Asks no network, needs no asset."""
-    planned = plan(bundle, _NoProbe(), config)
+    planned = core.plan(bundle, _NoProbe(), config)
     if planned.bundle_id is None:
         return _refused(None, planned.errors)
     try:
@@ -266,7 +298,7 @@ def _hold(
 
 def _changed(held: Held, bundle_id: str, config: Path) -> bool:
     """Whether the creator would now find something else in the bundle than what is held."""
-    now = plan(held.bundle, _NoProbe(), config)
+    now = core.plan(held.bundle, _NoProbe(), config)
     try:
         return (
             now.bundle_id != bundle_id
@@ -292,7 +324,9 @@ def _create(
 ) -> None:
     result = PostStatus(asset_path=item.asset_path, account=item.account, status="uploading")
     key: Key = (bundle_id, item.asset_path, item.account)
-    journal.record(bundle_id, result)
+    before = _by_key(journal, bundle_id).get((item.asset_path, item.account))
+    if before is None or before.status not in DONE:  # an unfinished one stays there meanwhile
+        journal.record(bundle_id, result)
 
     def save(checkpoint: Checkpoint) -> None:
         journal.save_checkpoint(*key, checkpoint)
@@ -305,6 +339,7 @@ def _create(
             journal.checkpoint(*key),
             save,
             retry_unknown,
+            bundle_file(bundle, item.thumbnail_path) if item.thumbnail_path else None,
         )
         result.status = created.status
     except (PublishError, RuleBroken) as error:
@@ -313,10 +348,9 @@ def _create(
         created = error.created if isinstance(error, PublishError) else None
     if created:
         result.network_id, result.url, result.notes = created.network_id, created.url, created.notes
-    journal.record(bundle_id, result)
-    if result.status in ("draft", "public"):
-        journal.save_checkpoint(*key, None)
-        journal.save_held(*key, None)
+        result.publish_at = created.publish_at
+    finished = result.status in DONE and created is not None and not created.unfinished
+    journal.record(bundle_id, result, finished)
 
 
 def _cannot_post(
@@ -348,6 +382,30 @@ def _cannot_post(
                     network=item.network,
                 )
             )
+    return errors
+
+
+def _late(
+    posts: list[PlannedPost], rows: dict[tuple[str, str], PostStatus], now: datetime
+) -> list[Problem]:
+    """The posts still to be sent whose date is past: a network could publish them at once. Not the
+    ones a network has or may have, nor the ones held with that date before it passed."""
+    errors = []
+    for item in posts:
+        row = _status(rows, item)
+        if item.publish_at is None or item.publish_at > now or item.mode != "scheduled":
+            continue
+        if row.status in DONE + MAYBE_OUT or row.network_id or row.publish_at == item.publish_at:
+            continue
+        errors.append(
+            Problem(
+                rule="date_in_the_past",
+                message=f"publish_at {item.publish_at.isoformat()} is past: give a later date",
+                asset=item.asset,
+                account=item.account,
+                network=item.network,
+            )
+        )
     return errors
 
 

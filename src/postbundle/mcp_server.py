@@ -29,14 +29,14 @@ def validate(bundle: Path) -> core.Validation:
     """Check a bundle (the absolute path of a folder with a post.yaml) against the rules of each
     network it targets, without uploading anything. Each error names the asset, the account, the
     network and the rule broken."""
-    return core.validate(bundle, Ffprobe(), config_file())
+    return posting.validate(bundle, Ffprobe(), config_file(), state_dir(), SystemClock())
 
 
 @server.tool()
 def plan(bundle: Path) -> core.Plan:
     """List every post a bundle (the absolute path of a folder with a post.yaml) would create, with
     its resolved metadata, mode and date, and the errors `validate` finds. Uploads nothing."""
-    return core.plan(bundle, Ffprobe(), config_file())
+    return posting.plan(bundle, Ffprobe(), config_file(), state_dir(), SystemClock())
 
 
 @server.tool()
@@ -44,11 +44,12 @@ def post(bundle: Path, retry_unknown: bool = False) -> posting.Report:
     """Create the posts of a bundle (the absolute path of a folder with a post.yaml) on the
     creator's accounts, as `plan` lists them, and return each one's status, link and notes to pass
     on. Uploads the assets, so it can take long. When not `valid`, `errors` say why and nothing was
-    posted. Instagram has no drafts or dates, so those posts are only `held` here: a draft until
-    `publish`, a dated one until `run_due` runs after its date. A post with mode `public` goes
-    public. Run it again to retry failed posts and to hold edited ones as they are now; the ones
-    already there are skipped. A post with status `unknown` may be there already: set
-    `retry_unknown` only after the creator looked and said it is not."""
+    posted. A `scheduled` YouTube post is there, private, and YouTube makes it public at its date.
+    Instagram has no drafts or dates, so those posts are only `held` here: a draft until `publish`,
+    a dated one until `run_due` runs after its date. A post with mode `public` goes public. Run it
+    again to retry failed posts and to hold edited ones as they are now; the ones already there are
+    skipped. A post with status `unknown` may be there already: set `retry_unknown` only after the
+    creator looked and said it is not."""
     return posting.post(
         bundle,
         Ffprobe(),

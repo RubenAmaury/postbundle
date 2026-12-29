@@ -34,14 +34,18 @@ You do not need Google's verification for your own accounts: apps with fewer tha
 postbundle auth youtube --account es
 ```
 
-The browser opens. Choose the Google account, then the channel, and allow managing YouTube: postbundle needs it to upload and to add videos to playlists. The command prints the name of the channel it connected. If that is the wrong one, run it again.
+The browser opens. Choose the Google account, then the channel, and allow managing YouTube: postbundle needs it to upload, to set thumbnails and to add videos to playlists. The command prints the name of the channel it connected. If that is the wrong one, run it again.
 
 The login is kept in the macOS keychain, never in a file. Check: `postbundle doctor` prints `pass  youtube:es login`.
+
+## 5. Verify the channel (only for custom thumbnails)
+
+YouTube takes your own thumbnails only on a verified account. Check it at <https://www.youtube.com/verify>.
 
 ## Limits
 
 - **Uploads:** Google gives a project 100 uploads a day, apart from its other quota. A channel can have a lower daily limit of its own.
-- **Everything else** shares 10,000 units a day. Adding a video to a playlist costs about 51 units, and a login costs 1.
+- **Everything else** shares 10,000 units a day. Adding a video to a playlist costs about 51 units, setting a thumbnail about 50, and a login 1.
 - Both start again at midnight Pacific Time.
 
 ## When a login stops working

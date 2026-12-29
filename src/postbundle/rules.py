@@ -2,6 +2,9 @@
 
 - YouTube: https://support.google.com/youtube/answer/71673 and
   https://developers.google.com/youtube/v3/docs/videos
+- Shorts: https://support.google.com/youtube/answer/15424877
+- Thumbnails: https://support.google.com/youtube/answer/72431 and
+  https://developers.google.com/youtube/v3/docs/thumbnails/set
 - Instagram: https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
 - TikTok: https://developers.tiktok.com/doc/content-posting-api-media-requirements
 """
@@ -103,6 +106,24 @@ def check_media(network: Network, media: MediaInfo) -> Iterator[Broken]:
         ratio = media.width_px / media.height_px
         if not low * (1 - ASPECT_TOLERANCE) <= ratio <= high * (1 + ASPECT_TOLERANCE):
             yield "aspect_ratio", f"{ratio:.3f}:1: {name} takes {low:.6g}:1 to {high:.6g}:1"
+
+
+def is_short(media: MediaInfo) -> bool:
+    """Whether YouTube shows the video as a Short. Its API has no setting for it."""
+    return media.width_px <= media.height_px and media.duration_seconds <= 3 * 60
+
+
+def check_thumbnail(media: MediaInfo, short: bool | None) -> Iterator[Broken]:
+    """`short` is None when the video could not be read."""
+    if media.container not in ("JPEG", "PNG"):
+        yield "thumbnail_format", f"{media.container}: YouTube takes a JPEG or PNG thumbnail"
+    if media.size_bytes > 50_000_000:
+        size_mb = media.size_bytes / 1e6
+        yield "thumbnail_size", f"{size_mb:.1f} MB: YouTube takes a thumbnail of up to 50 MB"
+    if short and media.height_px < 640:
+        yield "thumbnail_dimensions", f"{media.height_px} px high: a Short's needs at least 640"
+    if short is False and media.width_px < 640:
+        yield "thumbnail_dimensions", f"{media.width_px} px wide: YouTube needs at least 640"
 
 
 def check_text(network: Network, metadata: Metadata) -> Iterator[Broken]:

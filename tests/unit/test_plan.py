@@ -4,11 +4,14 @@ import dataclasses
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
+from fake_server import FakeClock
 
-from postbundle.bundle import Plan, plan, validate
+from postbundle.bundle import Plan, plan
 from postbundle.ports import MediaInfo, ProbeError
+from postbundle.posting import validate
 
 LONG = MediaInfo(
     kind="video",
@@ -142,7 +145,9 @@ posts:
 
 def test_validate_returns_the_errors_without_the_posts(workspace: Workspace) -> None:
     workspace.plan(MANIFEST + 'posts: [{asset: long, account: "youtube:es"}]')
-    result = validate(workspace.bundle, FakeProbe(), workspace.config)
+    result = validate(
+        workspace.bundle, FakeProbe(), workspace.config, workspace.bundle / "state", FakeClock()
+    )
     assert not result.valid
     assert [(e.rule, e.asset, e.account, e.network) for e in result.errors] == [
         ("title_missing", "long", "youtube:es", "youtube")
@@ -219,6 +224,91 @@ def test_a_broken_config_is_one_error(workspace: Workspace, text: str) -> None:
     workspace.config.write_text(text)
     manifest = MANIFEST + 'posts: [{asset: long, account: "youtube:es", title: T}]'
     assert workspace.problems(manifest) == [("invalid_config", None, None, None)]
+
+
+@pytest.mark.parametrize(
+    ("width_px", "height_px", "duration_seconds", "short"),
+    [
+        (1080, 1920, 180, True),
+        (1080, 1080, 60, True),
+        (1080, 1920, 180.5, False),
+        (1920, 1080, 30, False),
+    ],
+)
+def test_a_square_or_vertical_video_of_up_to_three_minutes_is_a_short(
+    workspace: Workspace, width_px: int, height_px: int, duration_seconds: float, short: bool
+) -> None:
+    video = dataclasses.replace(
+        LONG, width_px=width_px, height_px=height_px, duration_seconds=duration_seconds
+    )
+    manifest = MANIFEST + (
+        'posts: [{asset: long, account: "youtube:es", title: T}, '
+        '{asset: cover, account: "instagram:brand"}]'
+    )
+    result = workspace.plan(manifest, FakeProbe(long_mp4=video))
+    assert result.valid
+    assert [post.short for post in result.posts] == [short, None]
+
+
+def test_a_thumbnail_is_an_asset_and_only_youtube_takes_it(workspace: Workspace) -> None:
+    manifest = MANIFEST + (
+        'accounts: {"youtube:es": {title: T, thumbnail: cover}}\n'
+        'posts: [{asset: long, account: "youtube:es"}, '
+        '{asset: short, account: "tiktok:brand", thumbnail: cover}]'
+    )
+    result = workspace.plan(manifest)
+    assert result.valid
+    assert [post.thumbnail_path for post in result.posts] == ["cover.jpg", None]
+
+
+@pytest.mark.parametrize(
+    ("asset", "change", "rule"),
+    [
+        ("long", {"container": "WebP"}, "thumbnail_format"),
+        ("long", {"kind": "video", "container": "MP4/MOV"}, "thumbnail_format"),
+        ("long", {"size_bytes": 50_000_001}, "thumbnail_size"),
+        ("long", {"width_px": 639}, "thumbnail_dimensions"),
+        ("long", {"width_px": 640, "height_px": 360}, None),
+        ("short", {"width_px": 360, "height_px": 640}, None),
+        ("short", {"width_px": 640, "height_px": 639}, "thumbnail_dimensions"),
+    ],
+)
+def test_thumbnail_limits(
+    workspace: Workspace, asset: str, change: dict[str, Any], rule: str | None
+) -> None:
+    cover = dataclasses.replace(COVER, **change)
+    post = f'{{asset: {asset}, account: "youtube:es", title: T, thumbnail: cover}}'
+    problems = workspace.problems(MANIFEST + f"posts: [{post}]", FakeProbe(cover_jpg=cover))
+    assert problems == ([(rule, "cover", "youtube:es", "youtube")] if rule else [])
+
+
+@pytest.mark.parametrize(
+    ("path", "rule"),
+    [
+        ("../secret.png", "asset_outside_bundle"),
+        ("link.png", "asset_outside_bundle"),
+        ("missing.png", "asset_not_found"),
+        ("notes.txt", "asset_unreadable"),
+    ],
+)
+def test_a_thumbnail_must_be_an_image_inside_the_bundle(
+    workspace: Workspace, path: str, rule: str
+) -> None:
+    secret = workspace.bundle.parent / "secret.png"
+    secret.touch()
+    (workspace.bundle / "link.png").symlink_to(secret)
+    manifest = MANIFEST.replace("path: cover.jpg", f"path: {path}") + (
+        'posts: [{asset: long, account: "youtube:es", title: T, thumbnail: cover}]'
+    )
+    probe = FakeProbe(**{"secret_png": COVER, "link_png": COVER})
+    assert workspace.problems(manifest, probe) == [(rule, "cover", "youtube:es", "youtube")]
+
+
+def test_an_undeclared_thumbnail_is_an_error(workspace: Workspace) -> None:
+    post = '{asset: long, account: "youtube:es", title: T, thumbnail: nope}'
+    assert workspace.problems(MANIFEST + f"posts: [{post}]") == [
+        ("unknown_asset", "nope", "youtube:es", "youtube")
+    ]
 
 
 def test_tiktok_takes_only_drafts(workspace: Workspace) -> None:

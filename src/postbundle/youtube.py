@@ -1,6 +1,7 @@
 """The YouTube Publisher. Field names and answers read in Google's docs on 2026-12-29:
 
-- https://developers.google.com/youtube/v3/docs/videos (and /insert, /errors, playlistItems)
+- https://developers.google.com/youtube/v3/docs/videos (and /insert, /errors)
+- https://developers.google.com/youtube/v3/docs/playlistItems and /thumbnails/set
 - https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol
 - https://developers.google.com/identity/protocols/oauth2/native-app
 """
@@ -10,6 +11,8 @@ import json
 import os
 import re
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -41,6 +44,8 @@ SCOPE = "https://www.googleapis.com/auth/youtube"
 
 CHUNK_BYTES = 16 * 1024 * 1024  # YouTube wants a multiple of 256 KiB
 MEDIA_TYPE = "video/*"
+POLL_SECONDS = 10
+POLLS = 30  # five minutes
 TRANSIENT_REASONS = ("rateLimitExceeded", "userRateLimitExceeded")
 
 
@@ -96,11 +101,6 @@ class YouTube:
         return False
 
     def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
-        if post.mode != "draft":
-            return (
-                "mode_unsupported",
-                f"postbundle cannot make a {post.mode} YouTube post yet, only a draft",
-            )
         return None
 
     def account_problem(self, account: str) -> str | None:
@@ -117,6 +117,7 @@ class YouTube:
         checkpoint: Checkpoint | None,
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
+        thumbnail: Path | None = None,
     ) -> Created:
         upload = _Upload(self, post, path, dict(checkpoint or {}), save)
         try:
@@ -129,22 +130,87 @@ class YouTube:
                     "there"
                 ) from error
             raise
+        studio, progress = f"{STUDIO_URL}/video/{video_id}", upload.progress
         notes = []
-        if upload.progress["content"] != upload.content:
+        if progress["content"] != upload.content:
             notes.append("It was uploaded before your last edits to the post or the file: check it")
         if post.ai_generated is None:
             notes.append(
-                "ai_generated is not declared: if realistic parts are AI-made, say so in Studio"
+                "ai_generated is not declared: if realistic parts are AI-made, say so in Studio: "
+                f"{studio}/edit"
             )
-        created = Created(video_id, f"{STUDIO_URL}/video/{video_id}/edit", notes)
-        if post.playlist:
+        # What was asked when it went up: the post may have been edited since.
+        date = progress.get("publish_at")
+        created = Created(
+            video_id,
+            f"{studio}/edit",
+            notes,
+            status=progress.get("mode", "draft"),
+            publish_at=datetime.fromisoformat(date) if date else None,
+        )
+        if thumbnail and progress.get("thumbnail") != post.thumbnail_path:
+            try:
+                self._set_thumbnail(thumbnail, video_id, post)
+                upload.mark(thumbnail=post.thumbnail_path)
+            except PublishError as error:
+                created = replace(created, unfinished=True)
+                notes.append(
+                    f"Its thumbnail is not set: {error}. Run post again to retry only that, or set "
+                    f"it in Studio: {studio}/edit"
+                )
+        if not post.made_for_kids:  # those have no end screens, cards or comments
+            notes += [
+                "If you want an end screen (the video needs 25 seconds) or info cards, add them in "
+                f"Studio: {studio}/editor",
+                "If you want a pinned comment, write and pin it in Studio once the video is out (a "
+                f"private one takes no comments): {studio}/comments",
+            ]
+        if post.playlist and progress.get("playlist") != post.playlist:
             playlist = post.playlist
             try:
                 retrying(self.clock, lambda: self._add_to(playlist, video_id, post.account))
             except PublishError as error:
                 message = f"uploaded, but not added to playlist {playlist}: {error}"
                 raise PublishError(message, created) from error
+            upload.mark(playlist=playlist)
         return created
+
+    def _set_thumbnail(self, thumbnail: Path, video_id: str, post: "PlannedPost") -> None:
+        if post.short:  # YouTube may drop a Short's thumbnail that comes before this
+            self._wait_until_processed(video_id, post.account)
+        try:
+            image = thumbnail.read_bytes()
+        except OSError as error:
+            raise PublishError(f"cannot read {thumbnail.name}: {error.strerror}") from error
+        retrying(
+            self.clock,
+            lambda: self.call(
+                post.account,
+                "POST",
+                "/upload/youtube/v3/thumbnails/set",
+                params={"uploadType": "media", "videoId": video_id},
+                headers={"Content-Type": "application/octet-stream"},
+                content=image,
+            ),
+        )
+
+    def _wait_until_processed(self, video_id: str, account: str) -> None:
+        params = {"part": "processingDetails", "id": video_id}
+
+        def ask() -> str:
+            answer = json_of(self.call(account, "GET", "/youtube/v3/videos", params=params))
+            items = answer.get("items") or [{}]
+            return str(items[0].get("processingDetails", {}).get("processingStatus"))
+
+        for poll in range(POLLS + 1):
+            if poll:
+                self.clock.sleep(POLL_SECONDS)
+            state = retrying(self.clock, ask)
+            if state == "succeeded":
+                return
+            if state in ("failed", "terminated"):
+                raise PublishError("YouTube could not process the video")
+        raise PublishError("YouTube is still processing the video")
 
     def _add_to(self, playlist: str, video_id: str, account: str) -> None:
         url = "/youtube/v3/playlistItems"
@@ -235,7 +301,9 @@ class _Upload:
 
     `progress` is the journal's checkpoint: the session's address, a digest of what is going up
     through it (`content`), `all_sent` from just before the last byte leaves until YouTube answers,
-    and `video_id` once it has. While `all_sent`, the video may exist, so nothing starts over.
+    and `video_id` once it has. It also has the `mode` and `publish_at` the video went up with, and
+    the `thumbnail` and `playlist` it already got. While `all_sent`, the video may exist, so nothing
+    starts over.
     """
 
     def __init__(
@@ -246,7 +314,7 @@ class _Upload:
         progress: Checkpoint,
         save: Callable[[Checkpoint], None],
     ) -> None:
-        self._youtube, self._account = youtube, post.account
+        self._youtube, self._account, self._post = youtube, post.account, post
         self._path, self._save = path, save
         self.progress = progress
         self._resource = _video_resource(post)
@@ -262,7 +330,7 @@ class _Upload:
                 video_id = self.progress.get("video_id") or self._run(asset, retry_unknown)
         except OSError as error:
             raise PublishError(f"cannot read {self._path.name}: {error.strerror}") from error
-        self._mark(video_id=video_id, all_sent=False, session=None)
+        self.mark(video_id=video_id, all_sent=False, session=None)
         return str(video_id)
 
     def _run(self, asset: BinaryIO, retry_unknown: bool) -> str:
@@ -285,7 +353,14 @@ class _Upload:
             if video_id := retrying(clock, lambda: self._send_chunk(asset)):
                 return video_id
 
+    def _check_date(self) -> None:
+        """YouTube makes a video whose date is past public at once."""
+        date = self._post.publish_at
+        if date and date <= self._youtube.clock.now():
+            raise PublishError(f"its date, {date.isoformat()}, passed before it was all uploaded")
+
     def _start(self) -> None:
+        self._check_date()
         response = self._youtube.call(
             self._account,
             "POST",
@@ -300,7 +375,14 @@ class _Upload:
         session = response.headers.get("Location")
         if not session:
             raise PublishError("YouTube opened no upload session")
-        self._mark(session=session, content=self.content, all_sent=False)
+        date = self._post.publish_at
+        self.mark(
+            session=session,
+            content=self.content,
+            all_sent=False,
+            mode=self._post.mode,
+            publish_at=date and date.isoformat(),
+        )
         self._offset = 0
 
     def _send_chunk(self, asset: BinaryIO) -> str | None:
@@ -308,6 +390,7 @@ class _Upload:
         if self._offset is None and (video_id := self._ask()):
             return video_id
         assert self._offset is not None  # _ask sets it or raises
+        self._check_date()
         start, self._offset = self._offset, None  # until it answers, nobody knows what arrived
         asset.seek(start)
         chunk = asset.read(min(CHUNK_BYTES, self._size_bytes - start))
@@ -315,11 +398,11 @@ class _Upload:
         if self._digest(asset) != self.content or not chunk:
             raise PublishError(f"{self._path.name} changed while it was uploading: post again")
         if end == self._size_bytes:
-            self._mark(all_sent=True)
+            self.mark(all_sent=True)
         try:
             response = self._put(chunk, f"bytes {start}-{end - 1}/{self._size_bytes}")
         except Refused:
-            self._mark(all_sent=False)
+            self.mark(all_sent=False)
             raise
         video_id = self._received(response)
         if video_id is None and self._offset is not None and self._offset <= start:
@@ -346,7 +429,7 @@ class _Upload:
                 )
             self._offset = offset
             if self.progress.get("all_sent"):
-                self._mark(all_sent=False)
+                self.mark(all_sent=False)
             return None
         video_id = json_of(response).get("id")
         if not isinstance(video_id, str) or not re.fullmatch(r"[\w-]+", video_id, re.ASCII):
@@ -358,7 +441,7 @@ class _Upload:
         text = json.dumps([self._resource, stat.st_size, stat.st_mtime_ns], sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()
 
-    def _mark(self, **changes: Any) -> None:
+    def mark(self, **changes: Any) -> None:
         self.progress |= changes
         self._save(self.progress)
 
@@ -370,8 +453,11 @@ def _video_resource(post: "PlannedPost") -> dict[str, dict[str, Any]]:
         "tags": post.tags,
         "categoryId": None if post.category is None else str(post.category),
     }
+    # Always said: YouTube makes a video public when it is not. Only the mode can make it public.
+    privacy = post.privacy or "public" if post.mode == "public" else "private"
     status = {
-        "privacyStatus": "private",  # always said: YouTube makes a video public when it is not
+        "privacyStatus": privacy,
+        "publishAt": post.publish_at and post.publish_at.isoformat(),
         "selfDeclaredMadeForKids": post.made_for_kids,
         "containsSyntheticMedia": post.ai_generated,
     }

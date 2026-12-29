@@ -159,15 +159,16 @@ def test_auth_connects_an_account_and_post_and_status_print_its_posts(
         assert main(["doctor"]) == 0
         assert "pass  youtube:es login" in capsys.readouterr().out
 
+        text = manifest.read_text()
+        manifest.write_text(text.replace("2035-", "2025-"))
         assert main(["post", bundle]) == 1
-        assert "error  long -> youtube:es  mode_unsupported" in capsys.readouterr().out
+        assert "error  long -> youtube:es  date_in_the_past" in capsys.readouterr().out
         assert fake.uploads == []
 
-        scheduled = "mode: scheduled, publish_at: 2035-01-15T09:00:00-05:00"
-        manifest.write_text(manifest.read_text().replace(scheduled, "mode: draft"))
+        manifest.write_text(text)
         assert main(["post", bundle]) == 0
         printed = capsys.readouterr().out
-        assert printed.startswith("long.mp4 -> youtube:es  draft\n")
+        assert printed.startswith("long.mp4 -> youtube:es  scheduled  2035-01-15T09:00:00-05:00\n")
         assert "https://studio.youtube.com/video/video-0/edit" in printed
         assert "ai_generated is not declared" in printed
 

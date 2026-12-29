@@ -52,6 +52,10 @@ class Metadata(_Model):
     playlist: str | None = Field(
         default=None, description="YouTube: ID of the playlist to add it to."
     )
+    thumbnail: str | None = Field(
+        default=None,
+        description="YouTube: name, under `assets`, of the JPEG or PNG to set as the thumbnail.",
+    )
     privacy: Privacy | None = Field(
         default=None,
         description="YouTube: who sees the video once it is live. A draft is always private and "

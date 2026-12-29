@@ -116,6 +116,7 @@ class TikTok:
         checkpoint: Checkpoint | None,
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
+        thumbnail: Path | None = None,
     ) -> Created:
         upload = _Upload(self, post.account, path, dict(checkpoint or {}), save)
         try:
