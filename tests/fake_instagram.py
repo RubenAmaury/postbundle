@@ -56,6 +56,10 @@ class FakeInstagram(FakeServer):
         match request.method, path:
             case "GET", "/me":
                 return 200, {"id": "7", "instagram_business_account": self._user(str(name))}, {}
+            case "GET", "/33/content_publishing_limit":
+                assert request.query == {"fields": "quota_usage,config"}
+                config = {"quota_total": 50, "quota_duration": 86400}
+                return 200, {"data": [{"quota_usage": 2, "config": config}]}, {}
             case "POST", "/33/media":
                 self.containers.append(Container(request.form))
                 return 200, {"id": str(len(self.containers) - 1)}, {}

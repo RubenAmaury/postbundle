@@ -56,11 +56,11 @@ The login is kept in the macOS keychain, never in a file. Check: `postbundle doc
 - **Edits:** `publish` sends a post only while its text, settings and file are the ones `post` held. After an edit, run `post` again.
 - **Reels** go up from your Mac: MP4 or MOV, 3 seconds to 15 minutes, up to 300 MB.
 - **Images** go by address, because Instagram's API does not take the file. Put the JPEG (up to 8 MB) somewhere public, and give its `https` address as the asset's `public_url`. It has to open without a login or a redirect, and must be the same image as the file in the bundle: postbundle checks the file, and Instagram fetches the address when you publish.
-- **AI label:** `ai_generated` sets Instagram's label.
+- **Labels:** `ai_generated` sets Instagram's AI label, and `paid_placement: true` its "Paid partnership" label, without the brand's name.
 
 ## Limits
 
-- **Posts:** Meta's guide says 100 posts by API in any 24 hours, and 50 in another place of the same page. Plan for 50.
+- **Posts:** Meta's guide says 100 posts by API in any 24 hours, and 50 in another place of the same page. Plan for 50. `postbundle doctor` shows how many Instagram says you have used.
 - **Uploads:** an upload that is not published within 24 hours is lost at Instagram. postbundle uploads only when it publishes, and uploads again when that time has passed.
 
 ## When a login stops working

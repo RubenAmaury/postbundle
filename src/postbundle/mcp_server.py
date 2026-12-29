@@ -40,7 +40,7 @@ def plan(bundle: Path) -> core.Plan:
 
 
 @server.tool()
-def post(bundle: Path, retry_unknown: bool = False) -> posting.Report:
+def post(bundle: Path, retry_unknown: str | None = None) -> posting.Report:
     """Create the posts of a bundle (the absolute path of a folder with a post.yaml) on the
     creator's accounts, as `plan` lists them, and return each one's status, link and notes to pass
     on. Uploads the assets, so it can take long. When not `valid`, `errors` say why and nothing was
@@ -48,8 +48,9 @@ def post(bundle: Path, retry_unknown: bool = False) -> posting.Report:
     Instagram has no drafts or dates, so those posts are only `held` here: a draft until `publish`,
     a dated one until `run_due` runs after its date. A post with mode `public` goes public. Run it
     again to retry failed posts and to hold edited ones as they are now; the ones already there are
-    skipped. A post with status `unknown` may be there already: set `retry_unknown` only after the
-    creator looked and said it is not."""
+    skipped. A post with status `unknown` may be there already: `retry_unknown` sends that one
+    again, named `<bundle_id>/<asset_path>@<account>`, only after the creator looked for it and said
+    it is not there."""
     return posting.post(
         bundle,
         Ffprobe(),
@@ -87,5 +88,6 @@ def run_due() -> posting.DueReport:
     """Make public, now, every held post of any bundle whose date has passed by an hour at most.
     macOS does this every few minutes once the creator ran `postbundle schedule install`, so call it
     only when the creator asks. Drafts and missed posts stay. A post that could not go out says why
-    in `error`, and the others still go."""
+    in `error`, and the others still go. One whose bundle another run is posting right now waits for
+    the next call."""
     return posting.run_due(config_file(), state_dir(), publishers(), SystemClock())

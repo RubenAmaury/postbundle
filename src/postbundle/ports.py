@@ -47,7 +47,7 @@ class Created:
 class PublishError(Exception):
     """The post did not go out as asked; the message says why, and never holds a token.
 
-    `created` is set when the network has the post but something after it failed.
+    `created` is set when the network may have the post, for what the creator then has to do.
     """
 
     def __init__(self, message: str, created: Created | None = None) -> None:
@@ -76,11 +76,11 @@ class Publisher(Protocol):
     def holds(self, post: "PlannedPost") -> bool:
         """Whether the network has no such mode, so the post waits in the journal for `publish`."""
 
-    def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
-        """The rule and the reason when this adapter cannot create the post as asked."""
-
     def account_problem(self, account: str) -> str | None:
         """Why the account cannot be posted to right now (no token, an expired one), and the fix."""
+
+    def quota(self, account: str) -> str:
+        """The network's daily limit: what its API says is used, or else where to see it."""
 
     def create(
         self,
@@ -90,13 +90,15 @@ class Publisher(Protocol):
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
         thumbnail: Path | None = None,
+        publish_by: datetime | None = None,
     ) -> Created:
         """Creates the post, or finishes one an earlier run left at `checkpoint`. `path` is its
         asset, and `thumbnail` the image at its `thumbnail_path`.
 
         `save` puts a new checkpoint in the journal before a step that must not be repeated blindly.
         Raises PublishError, or OutcomeUnknown while the network may have the post and cannot say;
-        `retry_unknown` is the creator's word that it does not have it.
+        `retry_unknown` is the creator's word that it does not have it. When `publish_by` passes
+        before a post that `holds` is out, it raises PublishError and publishes nothing.
         """
 
 

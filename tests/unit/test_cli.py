@@ -157,7 +157,9 @@ def test_auth_connects_an_account_and_post_and_status_print_its_posts(
         assert tokens.tokens == {"youtube:es": REFRESH_TOKEN}
 
         assert main(["doctor"]) == 0
-        assert "pass  youtube:es login" in capsys.readouterr().out
+        printed = capsys.readouterr().out
+        assert "pass  youtube:es login" in printed
+        assert "pass  youtube:es daily limit\n      Google gives a project 100" in printed
 
         text = manifest.read_text()
         manifest.write_text(text.replace("2035-", "2025-"))
@@ -204,7 +206,9 @@ def test_auth_instagram_then_post_holds_and_publish_sends(
         assert "instagram:brand now posts to brand.official" in capsys.readouterr().out
         assert tokens.tokens == {"instagram:brand": PAGE_TOKEN}
         assert main(["doctor"]) == 0
-        assert "pass  instagram:brand login" in capsys.readouterr().out
+        printed = capsys.readouterr().out
+        assert "pass  instagram:brand login" in printed
+        assert "2 of 50 posts used" in printed
 
         assert main(["post", bundle]) == 0
         assert capsys.readouterr().out.startswith("long.mp4 -> instagram:brand  held\n")

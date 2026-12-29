@@ -81,8 +81,10 @@ def _media(output: dict[str, Any], size_bytes: int) -> MediaInfo:
     except (TypeError, ValueError) as error:
         raise ProbeError("it does not say its duration") from error
     width_px, height_px = video["width"], video["height"]
-    rotation = next((d["rotation"] for d in video.get("side_data_list", []) if "rotation" in d), 0)
-    if round(rotation) % 180 == 90:
+    rotation_degrees = next(
+        (d["rotation"] for d in video.get("side_data_list", []) if "rotation" in d), 0
+    )
+    if round(rotation_degrees) % 180 == 90:
         width_px, height_px = height_px, width_px
     frames, _, seconds = video.get("avg_frame_rate", "0/0").partition("/")
     return MediaInfo(

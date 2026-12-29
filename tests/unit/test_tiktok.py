@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -214,6 +215,19 @@ def lose_the_connection_after_the_last_chunk(rig: Rig) -> None:
     rig.new_process()
 
 
+def test_an_unknown_draft_still_says_what_to_paste(rig: Rig) -> None:
+    rig.fake.polls_until_inbox = 10_000
+    with pytest.raises(OutcomeUnknown) as raised:
+        rig.create(draft(description="Look #launch", ai_generated=True))
+    assert raised.value.created
+    first, *rest = raised.value.created.notes
+    assert "If it is in your TikTok inbox" in first
+    assert rest == [
+        "Caption to paste:\nLook #launch",
+        'Turn on "AI-generated content" in the post\'s settings',
+    ]
+
+
 def test_the_next_run_learns_that_an_unknown_draft_arrived(rig: Rig) -> None:
     lose_the_connection_after_the_last_chunk(rig)
     assert rig.create(retry_unknown=True).network_id == publish_id(0)
@@ -337,6 +351,33 @@ def test_a_login_another_run_renewed_meanwhile_still_works(
     monkeypatch.setattr(rig.tokens, "get", lambda _: stored.pop(0) if stored[1:] else stored[0])
     rig.fake.refresh_token = "refresh-7"
     assert rig.tiktok.account_problem(ACCOUNT) is None
+
+
+def test_two_runs_renew_a_login_one_after_the_other(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TikTok ends a refresh token once it is used, before the next one is stored."""
+    other = tiktok_at(rig.fake.url, rig.config, rig.tokens, rig.clock)
+    problems: list[str | None] = []
+    second = threading.Thread(target=lambda: problems.append(other.account_problem(ACCOUNT)))
+    store = rig.tokens.set
+
+    def slow(account: str, token: str) -> None:
+        if not second.ident:
+            second.start()
+            second.join(0.3)  # time enough to use the old token, were it not made to wait
+        store(account, token)
+
+    monkeypatch.setattr(rig.tokens, "set", slow)
+    assert rig.tiktok.account_problem(ACCOUNT) is None
+    second.join(10)
+    assert problems == [None]
+    assert rig.tokens.tokens == {ACCOUNT: "refresh-2"}
+
+
+def test_the_quota_is_the_documented_limit(rig: Rig) -> None:
+    assert "5 drafts" in rig.tiktok.quota(ACCOUNT)
+    assert rig.fake.requests == []
 
 
 def test_an_account_problem_says_how_to_fix_it(rig: Rig) -> None:

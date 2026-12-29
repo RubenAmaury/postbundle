@@ -1,6 +1,7 @@
 """The journal: what happened to every post, in SQLite. One row per bundle, asset and account."""
 
 import fcntl
+import hashlib
 import json
 import os
 import sqlite3
@@ -65,14 +66,14 @@ class PostStatus(BaseModel):
 
 
 class AlreadyRunning(Exception):
-    """Another process is posting with this journal."""
+    """Another process is posting this bundle."""
 
 
 class Journal:
     def __init__(self, directory: Path) -> None:
         """Private to the user: a checkpoint can hold an upload's address, which is a key to it."""
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._lock = directory / "post.lock"
+        self._directory = directory
         path = directory / "journal.db"
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(path, autocommit=True)
@@ -95,12 +96,12 @@ class Journal:
         self._db.close()
 
     @contextmanager
-    def posting(self) -> Iterator[None]:
-        """Holds the journal's lock, so that two runs never send the same post.
-
-        shortcut: one lock for every bundle, use one per bundle when two should post at once.
-        """
-        with open(os.open(self._lock, os.O_CREAT | os.O_RDWR, 0o600)) as lock:
+    def posting(self, bundle_id: str) -> Iterator[None]:
+        """Holds the bundle's lock, so that two runs never send the same post. Its file stays:
+        deleting it would let a third run lock a new one."""
+        name = hashlib.sha256(bundle_id.encode(errors="replace")).hexdigest()[:32]
+        file = self._directory / f"post-{name}.lock"
+        with open(os.open(file, os.O_CREAT | os.O_RDWR, 0o600)) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:

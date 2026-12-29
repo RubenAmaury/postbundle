@@ -100,15 +100,19 @@ class YouTube:
     def holds(self, post: "PlannedPost") -> bool:
         return False
 
-    def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
-        return None
-
     def account_problem(self, account: str) -> str | None:
         try:
             retrying(self.clock, lambda: self._access_token(account))
         except PublishError as error:
             return str(error)
         return None
+
+    def quota(self, account: str) -> str:
+        return (
+            "Google gives a project 100 uploads a day unless it agreed to more, and the API does "
+            "not say how many are left. See them at "
+            "https://console.cloud.google.com/apis/api/youtube.googleapis.com/quotas"
+        )
 
     def create(
         self,
@@ -118,6 +122,7 @@ class YouTube:
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
         thumbnail: Path | None = None,
+        publish_by: datetime | None = None,
     ) -> Created:
         upload = _Upload(self, post, path, dict(checkpoint or {}), save)
         try:
@@ -126,8 +131,7 @@ class YouTube:
             if upload.progress.get("all_sent"):
                 raise OutcomeUnknown(
                     f"YouTube may have the video: {error}. Post again to ask YouTube; if it still "
-                    f"cannot say, look in {STUDIO_URL} and retry it as unknown only if it is not "
-                    "there"
+                    f"cannot say, look in {STUDIO_URL}"
                 ) from error
             raise
         studio, progress = f"{STUDIO_URL}/video/{video_id}", upload.progress
@@ -158,6 +162,17 @@ class YouTube:
                     f"Its thumbnail is not set: {error}. Run post again to retry only that, or set "
                     f"it in Studio: {studio}/edit"
                 )
+        if post.playlist and progress.get("playlist") != post.playlist:
+            playlist = post.playlist
+            try:
+                retrying(self.clock, lambda: self._add_to(playlist, video_id, post.account))
+                upload.mark(playlist=playlist)
+            except PublishError as error:
+                created = replace(created, unfinished=True)
+                notes.append(
+                    f"It is not in playlist {playlist}: {error}. Run post again to retry only "
+                    f"that, or add it in Studio: {studio}/edit"
+                )
         if not post.made_for_kids:  # those have no end screens, cards or comments
             notes += [
                 "If you want an end screen (the video needs 25 seconds) or info cards, add them in "
@@ -165,14 +180,6 @@ class YouTube:
                 "If you want a pinned comment, write and pin it in Studio once the video is out (a "
                 f"private one takes no comments): {studio}/comments",
             ]
-        if post.playlist and progress.get("playlist") != post.playlist:
-            playlist = post.playlist
-            try:
-                retrying(self.clock, lambda: self._add_to(playlist, video_id, post.account))
-            except PublishError as error:
-                message = f"uploaded, but not added to playlist {playlist}: {error}"
-                raise PublishError(message, created) from error
-            upload.mark(playlist=playlist)
         return created
 
     def _set_thumbnail(self, thumbnail: Path, video_id: str, post: "PlannedPost") -> None:
@@ -319,7 +326,7 @@ class _Upload:
         self.progress = progress
         self._resource = _video_resource(post)
         self._size_bytes = 0
-        self._offset: int | None = None  # what YouTube has; None: ask it
+        self._offset_bytes: int | None = None  # what YouTube has; None: ask it
         self.content = ""
 
     def run(self, retry_unknown: bool) -> str:
@@ -383,29 +390,36 @@ class _Upload:
             mode=self._post.mode,
             publish_at=date and date.isoformat(),
         )
-        self._offset = 0
+        self._offset_bytes = 0
 
     def _send_chunk(self, asset: BinaryIO) -> str | None:
         """Sends the next chunk. Returns the video's ID when that was the last one."""
-        if self._offset is None and (video_id := self._ask()):
+        if self._offset_bytes is None and (video_id := self._ask()):
             return video_id
-        assert self._offset is not None  # _ask sets it or raises
+        assert self._offset_bytes is not None  # _ask sets it or raises
         self._check_date()
-        start, self._offset = self._offset, None  # until it answers, nobody knows what arrived
-        asset.seek(start)
-        chunk = asset.read(min(CHUNK_BYTES, self._size_bytes - start))
-        end = start + len(chunk)
+        start_bytes, self._offset_bytes = (
+            self._offset_bytes,
+            None,
+        )  # until it answers, nobody knows what arrived
+        asset.seek(start_bytes)
+        chunk = asset.read(min(CHUNK_BYTES, self._size_bytes - start_bytes))
+        end_bytes = start_bytes + len(chunk)
         if self._digest(asset) != self.content or not chunk:
             raise PublishError(f"{self._path.name} changed while it was uploading: post again")
-        if end == self._size_bytes:
+        if end_bytes == self._size_bytes:
             self.mark(all_sent=True)
         try:
-            response = self._put(chunk, f"bytes {start}-{end - 1}/{self._size_bytes}")
+            response = self._put(chunk, f"bytes {start_bytes}-{end_bytes - 1}/{self._size_bytes}")
         except Refused:
             self.mark(all_sent=False)
             raise
         video_id = self._received(response)
-        if video_id is None and self._offset is not None and self._offset <= start:
+        if (
+            video_id is None
+            and self._offset_bytes is not None
+            and self._offset_bytes <= start_bytes
+        ):
             raise TransientError("YouTube kept none of the last chunk")
         return video_id
 
@@ -421,13 +435,13 @@ class _Upload:
     def _received(self, response: httpx2.Response) -> str | None:
         if response.status_code == 308:  # Resume Incomplete
             kept = re.fullmatch(r"bytes=0-(\d+)", response.headers.get("Range", ""))
-            offset = int(kept[1]) + 1 if kept else 0
-            if offset >= self._size_bytes:
+            offset_bytes = int(kept[1]) + 1 if kept else 0
+            if offset_bytes >= self._size_bytes:
                 raise TransientError(
                     "YouTube has the whole file and has not finished with it",
                     retry_after_seconds(response),
                 )
-            self._offset = offset
+            self._offset_bytes = offset_bytes
             if self.progress.get("all_sent"):
                 self.mark(all_sent=False)
             return None

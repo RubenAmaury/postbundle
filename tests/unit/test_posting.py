@@ -1,8 +1,9 @@
 """The core's `post` and `status`, with a bundle on disk, against the fake YouTube."""
 
-import fcntl
+import sqlite3
 import stat
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from fake_youtube import (
     youtube_at,
 )
 
-from postbundle.journal import PostStatus
+from postbundle.journal import Journal, PostStatus
 from postbundle.manifest import Network
 from postbundle.ports import MediaInfo, Publisher
 from postbundle.posting import Report, plan, post, status, validate
@@ -54,7 +55,7 @@ class Studio:
         self.tokens = MemoryTokens(es=REFRESH_TOKEN)
         self.clock = FakeClock()
 
-    def post(self, manifest: str = TWO_DRAFTS, retry_unknown: bool = False) -> Report:
+    def post(self, manifest: str = TWO_DRAFTS, retry_unknown: str | None = None) -> Report:
         (self.bundle / "post.yaml").write_text(manifest)
         publishers: dict[Network, Publisher] = {
             "youtube": youtube_at(self.fake.url, self.config, self.tokens, self.clock)
@@ -122,14 +123,68 @@ def test_an_unknown_post_is_not_sent_again_without_the_creators_word(studio: Stu
     studio.fake.expired.add(0)
     assert studio.post(manifest).posts[0].status == "unknown"
     assert len(studio.fake.uploads) == 1
-    assert studio.post(manifest, retry_unknown=True).posts == [video(1, "a.mp4")]
+    name = "launch/a.mp4@youtube:es"
+    assert f"--retry-unknown {name}" in str(studio.status().posts[0].error)
+    assert studio.post(manifest, retry_unknown=name).posts == [video(1, "a.mp4")]
 
 
-def test_a_video_whose_playlist_failed_keeps_its_link(studio: Studio) -> None:
+def test_retrying_one_unknown_post_leaves_the_others_alone(studio: Studio) -> None:
+    lost = [("PUT /session", "lose"), *[("PUT /session", "drop")] * 4]
+    studio.fake.faults = [*lost, *lost]
+    assert [p.status for p in studio.post().posts] == ["unknown", "unknown"]
+    studio.fake.expired |= {0, 1}
+    again = studio.post(retry_unknown="launch/b.mp4@youtube:es").posts
+    assert [p.status for p in again] == ["unknown", "draft"]
+    assert len(studio.fake.uploads) == 3
+
+
+@pytest.mark.parametrize("name", ["bundle", "launch/c.mp4@youtube:es", "other/a.mp4@youtube:es"])
+def test_retrying_a_post_the_bundle_does_not_have_sends_nothing(studio: Studio, name: str) -> None:
+    assert [e.rule for e in studio.post(retry_unknown=name).errors] == ["unknown_post"]
+    assert studio.fake.requests == []
+
+
+ACCENTED = HEAD.replace("a.mp4", "%s") + 'posts: [{asset: a, account: "youtube:es"}]'
+NFC, NFD = "caf\u00e9.mp4", "cafe\u0301.mp4"
+
+
+@pytest.mark.parametrize(
+    ("typed", "then"), [("a.mp4", "A.mp4"), ("A.MP4", "a.mp4"), (NFC, NFD), (NFD, NFC)]
+)
+def test_the_same_file_typed_another_way_is_not_posted_twice(
+    studio: Studio, typed: str, then: str
+) -> None:
+    (studio.bundle / NFC).write_bytes(b"video")
+    first = studio.post(ACCENTED % typed)
+    assert first.posts[0].status == "draft"
+    assert studio.post(ACCENTED % then) == first
+    assert studio.status() == first
+    assert len(studio.fake.uploads) == 1
+    assert first.posts[0].asset_path in {p.name for p in studio.bundle.iterdir()}
+
+
+def test_a_row_with_the_path_as_it_was_typed_still_counts(studio: Studio) -> None:
+    """An older version's journal has the path as the manifest said it, not as the disk does."""
+    studio.post(ACCENTED % "a.mp4")
+    with closing(sqlite3.connect(studio.state / "journal.db")) as db:
+        db.execute("UPDATE posts SET asset_path = 'A.mp4'")
+        db.commit()
+    [post] = studio.post(ACCENTED % "A.mp4").posts
+    assert (post.asset_path, post.status) == ("A.mp4", "draft")
+    assert len(studio.fake.uploads) == 1
+
+
+def test_one_file_typed_two_ways_is_a_duplicate_post(studio: Studio) -> None:
+    manifest = TWO_DRAFTS.replace("b.mp4", "A.mp4")
+    assert studio.rules(manifest) == [("duplicate_post", "b", "youtube:es")]
+
+
+def test_a_video_whose_playlist_failed_keeps_its_status_and_link(studio: Studio) -> None:
     studio.fake.faults = [("GET /youtube/v3/playlistItems", error(404, "playlistNotFound", "No."))]
     manifest = HEAD + 'posts: [{asset: a, account: "youtube:es", playlist: PL1}]'
-    [failed] = studio.post(manifest).posts
-    assert (failed.status, failed.url) == ("failed", video(0, "a.mp4").url)
+    [unlisted] = studio.post(manifest).posts
+    assert (unlisted.status, unlisted.url) == ("draft", video(0, "a.mp4").url)
+    assert "not in playlist PL1" in unlisted.notes[0]
     assert studio.post(manifest).posts == [video(0, "a.mp4")]
     assert len(studio.fake.uploads) == 1
 
@@ -170,6 +225,10 @@ SCHEDULED = HEAD + (
     "publish_at: 2026-12-29T08:00:00-05:00}\n"
     '  - {asset: b, account: "youtube:es"}\n'
 )
+PASSED = (
+    "Its date has passed. postbundle has not asked YouTube whether it is public: look at "
+    "https://studio.youtube.com/video/video-0/edit"
+)
 LATE = [("date_in_the_past", "a", "youtube:es")]
 
 
@@ -184,8 +243,11 @@ def test_a_scheduled_post_keeps_its_date_and_is_skipped_after_it(studio: Studio)
     studio.clock.time += timedelta(days=1)
     requests = len(studio.fake.requests)
     assert studio.rules(SCHEDULED) == []
-    assert studio.post(SCHEDULED) == result
+    [passed, other] = studio.post(SCHEDULED).posts
+    assert (passed.status, passed.url, other) == ("scheduled", scheduled.url, result.posts[1])
     assert len(studio.fake.requests) == requests
+    assert studio.status().posts == [passed, other]
+    assert passed.notes == [PASSED, *scheduled.notes]
 
 
 def test_a_date_that_passed_before_the_post_went_out_is_an_error(studio: Studio) -> None:
@@ -217,11 +279,13 @@ def test_a_scheduled_video_that_may_be_there_is_asked_about_after_its_date(studi
 def test_a_scheduled_video_without_its_playlist_is_finished_after_its_date(studio: Studio) -> None:
     manifest = SCHEDULED.replace("mode:", "playlist: PL1, mode:")
     studio.fake.faults = [("GET /youtube/v3/playlistItems", error(404, "playlistNotFound", "No."))]
-    assert studio.post(manifest).posts[0].status == "failed"
+    [post, _] = studio.post(manifest).posts
+    assert (post.status, post.publish_at) == ("scheduled", datetime(2026, 12, 29, 13, tzinfo=UTC))
+    assert "not in playlist PL1" in post.notes[0]
     studio.clock.time += timedelta(days=1)
-    [failed, _] = studio.status().posts
-    assert not failed.missed and failed.notes == manual_steps(0)  # YouTube has it, with its date
-    assert studio.post(manifest).posts[0].status == "scheduled"
+    [post, _] = studio.status().posts
+    assert not post.missed and post.notes[0] == PASSED
+    assert studio.post(manifest).posts[0].notes == [PASSED, *manual_steps(0)]
     assert studio.fake.playlist == [("PL1", "video-0")]
 
 
@@ -272,7 +336,7 @@ def test_a_thumbnail_that_failed_is_all_the_next_run_retries(studio: Studio) -> 
 
     studio.clock.time += timedelta(days=1)  # its date does not matter any more
     [post] = studio.post(COVER).posts
-    assert (post.status, post.notes) == ("scheduled", manual_steps(0))
+    assert (post.status, post.notes) == ("scheduled", [PASSED, *manual_steps(0)])
     assert studio.fake.thumbnails == {"video-0": b"a cover"}
     assert len(studio.fake.uploads) == 1
 
@@ -289,12 +353,11 @@ def test_an_expired_login_is_found_before_uploading(studio: Studio) -> None:
     assert studio.fake.uploads == []
 
 
-def test_two_runs_never_post_at_once(studio: Studio) -> None:
-    studio.state.mkdir()
-    with (studio.state / "post.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+def test_two_runs_never_post_a_bundle_at_once(studio: Studio) -> None:
+    with closing(Journal(studio.state)) as journal, journal.posting("launch"):
         assert [e.rule for e in studio.post().errors] == ["already_running"]
-    assert studio.fake.uploads == []
+        assert studio.post(TWO_DRAFTS.replace("launch", "other")).valid
+        assert len(studio.fake.uploads) == 2
     assert studio.post().valid
 
 

@@ -64,4 +64,6 @@ def _check_accounts() -> list[Check]:
         if publisher := adapters.get(account.partition(":")[0]):
             problem = publisher.account_problem(account)
             checks.append(Check(f"{account} login", problem is None, problem or ""))
+            if problem is None:
+                checks.append(Check(f"{account} daily limit", True, publisher.quota(account)))
     return checks

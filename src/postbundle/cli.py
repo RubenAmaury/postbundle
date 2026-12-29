@@ -30,8 +30,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "post":
             command.add_argument(
                 "--retry-unknown",
-                action="store_true",
-                help="send again a post that may be there already: look first that it is not",
+                metavar="POST",
+                help="send again one unknown post, <bundle ID>/<asset path>@<account>, which may "
+                "be there already: look first that it is not",
             )
     publish = commands.add_parser("publish", help="make a held post public, now")
     publish.add_argument("post", help="<bundle ID>/<asset path>@<account>, as `status` prints it")

@@ -6,15 +6,25 @@ import hashlib
 import re
 import shlex
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 from postbundle import bundle as core
 from postbundle.bundle import Plan, PlannedPost, Validation
 from postbundle.journal import AlreadyRunning, Held, Journal, PostStatus
-from postbundle.manifest import Network, Problem, RuleBroken, bundle_file
+from postbundle.manifest import (
+    MANIFEST_NAME,
+    ManifestError,
+    Network,
+    Problem,
+    RuleBroken,
+    bundle_file,
+    load_manifest,
+    same_name,
+)
 from postbundle.ports import (
     Checkpoint,
     Clock,
@@ -29,7 +39,6 @@ from postbundle.rules import NAMES
 
 TO_DO = ("not_posted", "held", "uploading", "failed", "unknown")
 MAYBE_OUT = ("uploading", "unknown")
-NOT_OUT = ("held", "uploading", "failed")
 DONE = ("draft", "scheduled", "public")
 
 LATE_AFTER = timedelta(hours=1)  # a post this far past its date is not sent by itself any more
@@ -71,6 +80,7 @@ def plan(bundle: Path, probe: MediaProbe, config: Path, state: Path, clock: Cloc
         try:
             with closing(Journal(state)) as journal:
                 rows = _by_key(journal, planned.bundle_id)
+            _name_as_recorded(planned.posts, bundle, rows)
             late = _late(planned.posts, rows, clock.now())
         except (OSError, sqlite3.Error) as error:
             late = [_journal_problem(state, error)]
@@ -86,9 +96,10 @@ def post(
     state: Path,
     publishers: Mapping[Network, Publisher],
     clock: Clock,
-    retry_unknown: bool = False,
+    retry_unknown: str | None = None,
 ) -> Report:
-    """Creates every post that is not there yet, or none when any of them could not be created."""
+    """Creates every post that is not there yet, or none when any of them could not be created.
+    `retry_unknown` names the one `unknown` post that the creator looked for and did not find."""
     planned = core.plan(bundle, probe, config)
     if not planned.valid or planned.bundle_id is None:
         return _refused(planned.bundle_id, planned.errors)
@@ -96,6 +107,15 @@ def post(
 
     def run(journal: Journal) -> Report:
         rows = _by_key(journal, bundle_id)
+        _name_as_recorded(planned.posts, bundle, rows)
+        retried = None
+        if retry_unknown is not None:
+            named = _parsed(retry_unknown)
+            keys = [(p.asset_path, p.account) for p in planned.posts]
+            retried = _find(named, keys) if named and named[0] == bundle_id else None
+            if retried is None:
+                message = f"the bundle has no post {retry_unknown!r} to retry"
+                return _refused(bundle_id, [Problem(rule="unknown_post", message=message)])
         to_do = [
             p
             for p in planned.posts
@@ -103,16 +123,20 @@ def post(
             if _status(rows, p).status in TO_DO
             or journal.checkpoint(bundle_id, p.asset_path, p.account)
         ]
-        if errors := _late(to_do, rows, clock.now()) + _cannot_post(to_do, publishers):
+        errors = _late(to_do, rows, clock.now()) + _held_elsewhere(
+            to_do, bundle, bundle_id, journal
+        )
+        if errors := errors or _cannot_post(to_do, publishers):
             return _refused(bundle_id, errors)
         for item in to_do:
             if publishers[item.network].holds(item):
                 _hold(bundle, bundle_id, item, journal, _status(rows, item))
             else:
-                _create(bundle, bundle_id, item, journal, publishers, retry_unknown)
+                again = (item.asset_path, item.account) == retried
+                _create(bundle, bundle_id, item, journal, publishers, again)
         return _report(planned, journal, clock)
 
-    return _report_of(bundle_id, _locked(state, run))
+    return _report_of(bundle_id, _locked(state, bundle_id, run))
 
 
 def publish(
@@ -125,13 +149,12 @@ def publish(
 ) -> Report:
     """Sends one held post, named `<bundle ID>/<asset path>@<account>`, as it was held: when the
     bundle no longer says or holds the same, nothing goes out. One that is public stays as it is."""
-    match = re.fullmatch(r"([^/]+)/(.+)@([^@]+)", name, re.DOTALL)
-    if not match:
+    key = _parsed(name)
+    if key is None:
         message = f"{name!r} is not a post: write <bundle ID>/<asset path>@<account>"
         return _refused(None, [Problem(rule="unknown_post", message=message)])
-    key: Key = (match[1], match[2], match[3])
     sent = _locked(
-        state, lambda journal: _send(key, journal, config, publishers, clock, retry_unknown)
+        state, key[0], lambda journal: _send(key, journal, config, publishers, clock, retry_unknown)
     )
     return _report_of(key[0], sent)
 
@@ -140,30 +163,54 @@ def run_due(
     config: Path, state: Path, publishers: Mapping[Network, Publisher], clock: Clock
 ) -> DueReport:
     """Sends every held post whose date has passed, as `publish` does, but not one that is late by
-    more than `LATE_AFTER`: that one is the creator's to send."""
+    more than `LATE_AFTER`: that one is the creator's to send. A bundle that another run is posting
+    waits for the next run."""
+    try:
+        journal = Journal(state)
+    except (OSError, sqlite3.Error) as error:
+        return DueReport(valid=False, errors=[_journal_problem(state, error)], posts=[])
 
-    def run(journal: Journal) -> DueReport:
-        posts = []
-        for bundle_id, row in journal.held_with_date():
-            if (row.publish_at and row.publish_at > clock.now()) or _is_late(row, clock):
-                continue
-            key: Key = (bundle_id, row.asset_path, row.account)
+    def due() -> dict[Key, PostStatus]:
+        return {
+            (bundle_id, row.asset_path, row.account): row
+            for bundle_id, row in journal.held_with_date()
+            if row.publish_at and row.publish_at <= clock.now() and not _is_late(row, clock)
+        }
+
+    posts = []
+    with closing(journal):
+        for key, listed in due().items():
             try:
-                errors = _send(key, journal, config, publishers, clock, only_in_time=True).errors
-                error = "; ".join(f"{problem.rule}: {problem.message}" for problem in errors)
-            except Exception as crash:  # one post must not keep the others from going out
-                # Without its text, which could hold anything: this ends up in a log.
-                error = f"postbundle stopped at an error of its own ({type(crash).__name__})"
-            row = _by_key(journal, bundle_id)[row.asset_path, row.account]
-            if error:
-                row.error = error
-                row.status = row.status if row.status in MAYBE_OUT else "failed"
-                journal.record(bundle_id, row)
-            posts.append(DuePost(bundle_id=bundle_id, **dict(_as_of(bundle_id, row, clock))))
-        return DueReport(valid=True, errors=[], posts=posts)
+                with journal.posting(key[0]):
+                    if key not in due():  # another run sent it, or held it again, before the lock
+                        continue
+                    row = _send_due(key, journal, config, publishers, clock)
+            except AlreadyRunning:
+                busy = "another postbundle is posting its bundle: the next run-due tries again"
+                row = listed.model_copy(update={"error": busy})
+            posts.append(DuePost(bundle_id=key[0], **dict(_as_of(key[0], row, clock))))
+    return DueReport(valid=True, errors=[], posts=posts)
 
-    ran = _locked(state, run)
-    return DueReport(valid=False, errors=[ran], posts=[]) if isinstance(ran, Problem) else ran
+
+def _send_due(
+    key: Key,
+    journal: Journal,
+    config: Path,
+    publishers: Mapping[Network, Publisher],
+    clock: Clock,
+) -> PostStatus:
+    try:
+        errors = _send(key, journal, config, publishers, clock, only_in_time=True).errors
+        error = "; ".join(f"{problem.rule}: {problem.message}" for problem in errors)
+    except Exception as crash:  # one post must not keep the others from going out
+        # Without its text, which could hold anything: this ends up in a log.
+        error = f"postbundle stopped at an error of its own ({type(crash).__name__})"
+    row = _by_key(journal, key[0])[key[1:]]
+    if error:
+        row.error = error
+        row.status = row.status if row.status in MAYBE_OUT else "failed"
+        journal.record(key[0], row)
+    return row
 
 
 def status(bundle: Path, config: Path, state: Path, clock: Clock) -> Report:
@@ -176,20 +223,21 @@ def status(bundle: Path, config: Path, state: Path, clock: Clock) -> Report:
     except (OSError, sqlite3.Error) as error:
         return _refused(planned.bundle_id, [_journal_problem(state, error)])
     with closing(journal):
+        _name_as_recorded(planned.posts, bundle, _by_key(journal, planned.bundle_id))
         return _report(planned, journal, clock)
 
 
-def _locked[R](state: Path, run: Callable[[Journal], R]) -> R | Problem:
-    """What `run` returns, called while no other run can post, or why it could not be called."""
+def _locked(state: Path, bundle_id: str, run: Callable[[Journal], Report]) -> Report | Problem:
+    """What `run` returns, called while no other run can post the bundle, or why it was not."""
     try:
         journal = Journal(state)
     except (OSError, sqlite3.Error) as error:
         return _journal_problem(state, error)
     try:
-        with closing(journal), journal.posting():
+        with closing(journal), journal.posting(bundle_id):
             return run(journal)
     except AlreadyRunning:
-        message = "another postbundle is posting: wait for it, or stop it"
+        message = "another postbundle is posting this bundle: wait for it, or stop it"
         return Problem(rule="already_running", message=message)
 
 
@@ -206,7 +254,7 @@ def _send(
     retry_unknown: bool = False,
     only_in_time: bool = False,
 ) -> Report:
-    bundle_id, asset_path, account = key
+    bundle_id, _, account = key
     name = _name(*key)
 
     def refused(rule: str, message: str) -> Report:
@@ -214,9 +262,11 @@ def _send(
         problem = Problem(rule=rule, message=message, account=account, network=network)
         return _refused(bundle_id, [problem])
 
-    row = _by_key(journal, bundle_id).get((asset_path, account))
-    if row is None:
+    rows = _by_key(journal, bundle_id)
+    recorded = _find(key, rows)
+    if recorded is None:
         return refused("unknown_post", f"the journal has no post {name!r}")
+    row, key = rows[recorded], (bundle_id, *recorded)
     if row.status != "public":
         held = journal.held(*key)
         if held is None:
@@ -232,8 +282,9 @@ def _send(
         # Asked last: the keychain may have waited for an answer, or the Mac slept.
         if only_in_time and _is_late(row, clock):
             return refused("missed_slot", "its date passed too long ago to send it by itself")
-        _create(held.bundle, bundle_id, held.post, journal, publishers, retry_unknown)
-        row = _by_key(journal, bundle_id)[asset_path, account]
+        publish_by = row.publish_at + LATE_AFTER if only_in_time and row.publish_at else None
+        _create(held.bundle, bundle_id, held.post, journal, publishers, retry_unknown, publish_by)
+        row = _by_key(journal, bundle_id)[recorded]
     row = _as_of(bundle_id, row, clock)
     return Report(valid=True, errors=[], bundle_id=bundle_id, posts=[row])
 
@@ -243,16 +294,67 @@ def _name(bundle_id: str, asset_path: str, account: str) -> str:
     return f"{bundle_id}/{asset_path}@{account}"
 
 
+def _parsed(name: str) -> Key | None:
+    match = re.fullmatch(r"([^/]+)/(.+)@([^@]+)", name, re.DOTALL)
+    return (match[1], match[2], match[3]) if match else None
+
+
+def _find(key: Key, posts: Collection[tuple[str, str]]) -> tuple[str, str] | None:
+    """The post a typed name means: the exact one, or the only one macOS would take it for."""
+    _, asset_path, account = key
+    if (asset_path, account) in posts:
+        return asset_path, account
+    alike = [post for post in posts if post[1] == account and same_name(post[0], asset_path)]
+    return alike[0] if len(alike) == 1 else None
+
+
+def _name_as_recorded(
+    posts: list[PlannedPost], bundle: Path, rows: Mapping[tuple[str, str], PostStatus]
+) -> None:
+    """Gives each post the path its row has, when that one is another spelling of the same file: an
+    older version wrote it as typed, or the file was renamed since."""
+    for item in posts:
+        if (item.asset_path, item.account) in rows:
+            continue
+        for asset_path, account in rows:
+            if account == item.account and _is_same_file(bundle, asset_path, item.asset_path):
+                item.asset_path = asset_path
+                break
+
+
+def _is_same_file(bundle: Path, asset_path: str, other: str) -> bool:
+    if not same_name(asset_path, other):
+        return False
+    try:  # a disk can be set to tell them apart
+        return (bundle / asset_path).samefile(bundle / other)
+    except OSError:
+        return True
+
+
 def _is_late(row: PostStatus, clock: Clock) -> bool:
     return row.publish_at is not None and clock.now() - row.publish_at > LATE_AFTER
 
 
 def _as_of(bundle_id: str, row: PostStatus, clock: Clock) -> PostStatus:
     """The row, saying what its date means now."""
-    if row.publish_at is None or row.status not in NOT_OUT:
+    if row.publish_at is None or row.status not in ("held", "uploading", "failed", "scheduled"):
         return row
-    if missed := _is_late(row, clock):
-        name = shlex.quote(_name(bundle_id, row.asset_path, row.account))
+    network = NAMES[cast(Network, row.account.partition(":")[0])]
+    name = shlex.quote(_name(bundle_id, row.asset_path, row.account))
+    missed = False
+    if row.status == "scheduled":
+        if row.publish_at > clock.now():
+            return row
+        note = (
+            f"Its date has passed. postbundle has not asked {network} whether it is public: look "
+            f"at {row.url}"
+        )
+    elif row.status == "uploading":
+        note = (
+            "It may be out: a run was cut short while sending it, or still is at it. This asks "
+            f"{network} first, and sends it only if it is not out: postbundle publish {name}"
+        )
+    elif missed := _is_late(row, clock):
         note = (
             f"MISSED: it did not go out at its date. Send it now: postbundle publish {name}, or "
             "change its publish_at and run post on its bundle again"
@@ -296,13 +398,51 @@ def _hold(
     journal.save_held(*key, held)
 
 
+def _held_elsewhere(
+    to_do: list[PlannedPost], bundle: Path, bundle_id: str, journal: Journal
+) -> list[Problem]:
+    """The posts held from another folder whose manifest has the same bundle ID: this one would
+    silently take their place. A folder that was moved leaves no manifest behind."""
+    errors = []
+    for item in to_do:
+        held = journal.held(bundle_id, item.asset_path, item.account)
+        if held is None or not _is_bundle(held.bundle, bundle_id) or held.bundle.samefile(bundle):
+            continue
+        message = (
+            f"{held.bundle} has the same bundle ID, {bundle_id}, and its post is held: give "
+            f"{bundle.resolve()} an id of its own, or delete the {MANIFEST_NAME} of the other one"
+        )
+        errors.append(
+            Problem(
+                rule="held_from_another_folder",
+                message=message,
+                asset=item.asset,
+                account=item.account,
+                network=item.network,
+            )
+        )
+    return errors
+
+
+def _is_bundle(folder: Path, bundle_id: str) -> bool:
+    """Also when its manifest cannot be read, as in the middle of an edit."""
+    try:
+        return load_manifest(folder).id == bundle_id
+    except ManifestError:
+        return (folder / MANIFEST_NAME).exists()
+
+
 def _changed(held: Held, bundle_id: str, config: Path) -> bool:
     """Whether the creator would now find something else in the bundle than what is held."""
     now = core.plan(held.bundle, _NoProbe(), config)
     try:
         return (
             now.bundle_id != bundle_id
-            or held.post not in now.posts
+            or not any(
+                item.model_copy(update={"asset_path": held.post.asset_path}) == held.post
+                and _is_same_file(held.bundle, item.asset_path, held.post.asset_path)
+                for item in now.posts
+            )
             or _sha256(bundle_file(held.bundle, held.post.asset_path)) != held.asset_sha256
         )
     except (OSError, RuleBroken):
@@ -321,6 +461,7 @@ def _create(
     journal: Journal,
     publishers: Mapping[Network, Publisher],
     retry_unknown: bool,
+    publish_by: datetime | None = None,
 ) -> None:
     result = PostStatus(asset_path=item.asset_path, account=item.account, status="uploading")
     key: Key = (bundle_id, item.asset_path, item.account)
@@ -340,11 +481,20 @@ def _create(
             save,
             retry_unknown,
             bundle_file(bundle, item.thumbnail_path) if item.thumbnail_path else None,
+            publish_by,
         )
         result.status = created.status
     except (PublishError, RuleBroken) as error:
         result.status = "unknown" if isinstance(error, OutcomeUnknown) else "failed"
         result.error = str(error)
+        if result.status == "unknown":
+            name = shlex.quote(_name(*key))
+            again = (
+                f"publish {name} --retry-unknown"
+                if publishers[item.network].holds(item)
+                else f"post {shlex.quote(str(bundle.resolve()))} --retry-unknown {name}"
+            )
+            result.error += f". Only if it is not there, send it again: postbundle {again}"
         created = error.created if isinstance(error, PublishError) else None
     if created:
         result.network_id, result.url, result.notes = created.network_id, created.url, created.notes
@@ -362,12 +512,10 @@ def _cannot_post(
     accounts: dict[str, str | None] = {}
     for item in to_do:
         publisher = publishers.get(item.network)
-        broken = (
-            publisher.refusal(item)
-            if publisher
-            else ("network_unsupported", f"postbundle cannot post to {NAMES[item.network]} yet")
-        )
-        if publisher and not broken and (publishing or not publisher.holds(item)):
+        broken = None
+        if publisher is None:
+            broken = ("network_unsupported", f"postbundle cannot post to {NAMES[item.network]} yet")
+        elif publishing or not publisher.holds(item):
             if item.account not in accounts:
                 accounts[item.account] = publisher.account_problem(item.account)
             if problem := accounts[item.account]:

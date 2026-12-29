@@ -7,11 +7,14 @@
 - https://developers.tiktok.com/doc/content-posting-api-reference-get-video-status
 """
 
+import fcntl
 import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -89,7 +92,8 @@ class TikTok:
                 "the login did not allow both your profile's name and uploading: run it again, "
                 "allow them"
             )
-        self._keep(account, tokens)
+        with self._renewing():
+            self._keep(account, tokens)
         user = retrying(
             self.clock,
             lambda: self.call(account, "GET", "/v2/user/info/", params={"fields": "display_name"}),
@@ -99,15 +103,18 @@ class TikTok:
     def holds(self, post: "PlannedPost") -> bool:
         return False
 
-    def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
-        return None  # `plan` already lets only draft videos through for TikTok
-
     def account_problem(self, account: str) -> str | None:
         try:
             retrying(self.clock, lambda: self._access_token(account))
         except PublishError as error:
             return str(error)
         return None
+
+    def quota(self, account: str) -> str:
+        return (
+            "TikTok keeps at most 5 drafts you have not posted in any 24 hours, and the API does "
+            "not say how many there are. See them in the inbox of the TikTok app"
+        )
 
     def create(
         self,
@@ -117,6 +124,7 @@ class TikTok:
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
         thumbnail: Path | None = None,
+        publish_by: datetime | None = None,
     ) -> Created:
         upload = _Upload(self, post.account, path, dict(checkpoint or {}), save)
         try:
@@ -125,11 +133,22 @@ class TikTok:
             if upload.progress.get("all_sent"):
                 raise OutcomeUnknown(
                     f"TikTok may have the video: {error}. Post again to ask TikTok; if it still "
-                    "cannot say, look in the TikTok app's inbox and retry it as unknown only if "
-                    "it is not there"
+                    "cannot say, look in the TikTok app's inbox",
+                    Created(
+                        upload.progress["publish_id"],
+                        None,
+                        [
+                            "If it is in your TikTok inbox, open its notification in the TikTok "
+                            "app to finish it",
+                            *_notes(post),
+                        ],
+                    ),
                 ) from error
             raise
-        notes = _notes(post)
+        notes = [
+            "It is in your TikTok inbox: open its notification in the TikTok app to finish it",
+            *_notes(post),
+        ]
         if upload.progress["content"] != upload.content:
             notes.append("It was uploaded before your last edits to the file: check it")
         return Created(upload.progress["publish_id"], None, notes)
@@ -192,21 +211,37 @@ class TikTok:
     def _access_token(self, account: str) -> str:
         if account not in self._access_tokens:
             app = self._app(account)
-            refresh_token = self._tokens.get(account)
-            if refresh_token is None:
-                raise PublishError(f"{account} is not connected: {_login(account)}")
-            try:
-                tokens = self._token_request(
-                    app | {"grant_type": "refresh_token", "refresh_token": refresh_token}
-                )
-            except Refused as error:
-                if error.reason != "invalid_grant":
-                    raise
-                if self._tokens.get(account) != refresh_token:
-                    raise TransientError("another postbundle renewed the login") from error
-                raise PublishError(f"the login of {account} expired: {_login(account)}") from error
-            self._keep(account, tokens)
+            with self._renewing():
+                self._renew(account, app)
         return self._access_tokens[account]
+
+    @contextmanager
+    def _renewing(self) -> Iterator[None]:
+        """One run at a time, or two would use the same refresh token and one lose its login. The
+        config is only the file that every run has to lock: nothing is written to it."""
+        try:
+            config = self._config.open("rb")
+        except OSError as error:
+            raise PublishError(f"cannot read {self._config}: {error.strerror}") from error
+        with config:
+            fcntl.flock(config, fcntl.LOCK_EX)
+            yield
+
+    def _renew(self, account: str, app: dict[str, str]) -> None:
+        refresh_token = self._tokens.get(account)
+        if refresh_token is None:
+            raise PublishError(f"{account} is not connected: {_login(account)}")
+        try:
+            tokens = self._token_request(
+                app | {"grant_type": "refresh_token", "refresh_token": refresh_token}
+            )
+        except Refused as error:
+            if error.reason != "invalid_grant":
+                raise
+            if self._tokens.get(account) != refresh_token:
+                raise TransientError("another postbundle renewed the login") from error
+            raise PublishError(f"the login of {account} expired: {_login(account)}") from error
+        self._keep(account, tokens)
 
     def _keep(self, account: str, tokens: dict[str, Any]) -> None:
         """TikTok ends a refresh token when it gives the next, so that one is stored first."""
@@ -247,7 +282,7 @@ class _Upload:
         self._tiktok, self._account, self._path, self._save = tiktok, account, path, save
         self.progress = progress
         self._size_bytes = 0
-        self._received: int | None = None  # how much TikTok has; None: ask it
+        self._received_bytes: int | None = None  # how much TikTok has; None: ask it
         self.content = ""
 
     def run(self, retry_unknown: bool) -> None:
@@ -300,7 +335,7 @@ class _Upload:
             all_sent=False,
             arrived=False,
         )
-        self._received = 0
+        self._received_bytes = 0
 
     def _deliver(self, asset: BinaryIO) -> None:
         """Sends what TikTok does not have yet, and waits until the draft is in the inbox."""
@@ -313,7 +348,7 @@ class _Upload:
                 clock.sleep(POLL_SECONDS)
 
     def _is_in_the_inbox(self, asset: BinaryIO) -> bool:
-        if self._received is None or self.progress["arrived"]:
+        if self._received_bytes is None or self.progress["arrived"]:
             if self._ask():
                 return True
         if not self.progress["arrived"]:
@@ -324,37 +359,37 @@ class _Upload:
         """Asks TikTok whether the draft is in the inbox, and how much of the file it has."""
         path, body = "/v2/post/publish/status/fetch/", {"publish_id": self.progress["publish_id"]}
         answer = self._tiktok.call(self._account, "POST", path, json=body)
-        status, received = answer.get("status"), answer.get("uploaded_bytes")
+        status, received_bytes = answer.get("status"), answer.get("uploaded_bytes")
         if status in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"):
             return True
         if status == "FAILED":
             self._mark(publish_id=None, all_sent=False)  # no draft came of it: a new one is safe
             raise PublishError(f"TikTok turned the video down: {answer.get('fail_reason')}")
-        self._received = received if isinstance(received, int) else 0
+        self._received_bytes = received_bytes if isinstance(received_bytes, int) else 0
         same_file = self.progress["content"] == self.content
-        if self.progress["all_sent"] and same_file and self._received >= self._size_bytes:
+        if self.progress["all_sent"] and same_file and self._received_bytes >= self._size_bytes:
             self._mark(arrived=True)
         return False
 
     def _send_chunk(self, asset: BinaryIO) -> None:
         if self.progress["content"] != self.content:
             raise Refused(f"{self._path.name} changed since its upload began", 0, "")
-        assert self._received is not None  # _ask and _start set it
+        assert self._received_bytes is not None  # _ask and _start set it
         chunk_bytes = min(CHUNK_BYTES, self._size_bytes)
         last = self._size_bytes // chunk_bytes - 1
-        index = min(self._received // chunk_bytes, last)
-        start = index * chunk_bytes
-        end = self._size_bytes if index == last else start + chunk_bytes
-        self._received = None  # until it answers, nobody knows what arrived
-        asset.seek(start)
-        chunk = asset.read(end - start)
-        if self._digest(asset) != self.content or len(chunk) != end - start:
+        index = min(self._received_bytes // chunk_bytes, last)
+        start_bytes = index * chunk_bytes
+        end_bytes = self._size_bytes if index == last else start_bytes + chunk_bytes
+        self._received_bytes = None  # until it answers, nobody knows what arrived
+        asset.seek(start_bytes)
+        chunk = asset.read(end_bytes - start_bytes)
+        if self._digest(asset) != self.content or len(chunk) != end_bytes - start_bytes:
             raise PublishError(f"{self._path.name} changed while it was uploading: post again")
         sent_before = self.progress["all_sent"]
         if index == last:
             self._mark(all_sent=True)
         headers = {
-            "Content-Range": f"bytes {start}-{end - 1}/{self._size_bytes}",
+            "Content-Range": f"bytes {start_bytes}-{end_bytes - 1}/{self._size_bytes}",
             "Content-Type": MEDIA_TYPES.get(self._path.suffix.lower(), "video/mp4"),
         }
         try:
@@ -363,7 +398,7 @@ class _Upload:
             if not sent_before:
                 self._mark(all_sent=False)
             raise
-        self._received = end
+        self._received_bytes = end_bytes
         if index == last:
             self._mark(arrived=True)
 
@@ -383,7 +418,7 @@ def _login(account: str) -> str:
 
 def _notes(post: "PlannedPost") -> list[str]:
     """What the creator does in the TikTok app: the API takes only the video of an inbox draft."""
-    notes = ["It is in your TikTok inbox: open its notification in the TikTok app to finish it"]
+    notes = []
     caption = post.description or ""
     if caption:
         notes.append(f"Caption to paste:\n{caption}")

@@ -5,6 +5,8 @@ After changing a model, publish the schema again:
 """
 
 import json
+import os
+import unicodedata
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -44,7 +46,9 @@ class Metadata(_Model):
         default=None, description="Directed at children. YouTube needs true or false."
     )
     paid_placement: bool | None = Field(
-        default=None, description="Contains paid product placement. YouTube needs true or false."
+        default=None,
+        description="Contains paid product placement. YouTube needs true or false; on "
+        "Instagram, true sets the paid partnership label.",
     )
     category: Annotated[int, Field(ge=1)] | None = Field(
         default=None, description="YouTube's category ID, for example 28 for Science & Technology."
@@ -127,12 +131,26 @@ class RuleBroken(Exception):
         self.rule, self.message = rule, message
 
 
+def same_name(path: str, other: str) -> bool:
+    """Whether macOS takes both for one path: it ignores case and Unicode form."""
+    first, second = (unicodedata.normalize("NFC", text).casefold() for text in (path, other))
+    return first == second
+
+
 def bundle_file(bundle: Path, relative: str) -> Path:
-    """The real path of a file in the bundle. Symlinks are followed, so none can lead outside."""
+    """The real path of a file in the bundle, spelled as on disk however it was typed. Symlinks are
+    followed, so none can lead outside."""
     try:
         root = bundle.resolve()
         path = (root / relative).resolve()
         inside, found = path.is_relative_to(root), path.is_file()
+        if inside and found:
+            parts, path = path.relative_to(root).parts, root
+            for part in parts:
+                names = os.listdir(path)
+                if part not in names:
+                    part = next((name for name in names if same_name(name, part)), part)
+                path /= part
     except (OSError, ValueError, RuntimeError):
         inside, found = True, False
     if not inside:

@@ -27,7 +27,7 @@ A local tool that posts a bundle (a folder of assets plus a `post.yaml`) to YouT
 - The CLI imports the MCP SDK only for `postbundle mcp`, and pydantic only for commands that read a bundle, so `version` and `doctor` start fast.
 - After changing a model in `src/postbundle/manifest.py`, publish the schema: `uv run python -m postbundle.manifest > docs/post.schema.json`.
 - Tests never reach the real config, journal or keychain: an autouse fixture in `tests/conftest.py` moves the first two and makes the keychain raise. Give a command you launch with its own `env` the same `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
-- `tests/fake_youtube.py` is the stand-in for Google; make it misbehave through its `faults`.
+- Each network has a stand-in, `tests/fake_<network>.py`, on the shared `tests/fake_server.py`; make it misbehave through its `faults`.
 - Smoke and end-to-end need a real `ffprobe` (6.0 or later, for its `fd:` protocol).
 
 ## Agent skills

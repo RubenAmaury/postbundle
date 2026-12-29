@@ -3,6 +3,8 @@ from apps that use it. Field names and answers read in Meta's docs on 2026-12-29
 
 - https://developers.facebook.com/docs/instagram-platform/content-publishing
 - https://developers.facebook.com/docs/instagram-platform/content-publishing/resumable-uploads
+- https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+- https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit
 - https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-container
 - https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes
 - https://developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow
@@ -109,15 +111,26 @@ class Instagram:
     def holds(self, post: "PlannedPost") -> bool:
         return post.mode != "public"  # Instagram's API has no drafts and no dates
 
-    def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
-        return None
-
     def account_problem(self, account: str) -> str | None:
         try:
             self.page(account)
         except PublishError as error:
             return str(error)
         return None
+
+    def quota(self, account: str) -> str:
+        try:
+            node = f"{self.page(account).instagram_id}/content_publishing_limit"
+            answer = retrying(self.clock, lambda: self.get(account, node, "quota_usage,config"))
+        except PublishError as error:
+            return f"cannot ask Instagram for it: {error}"
+        try:
+            [limit] = answer["data"]
+            used, config = int(limit["quota_usage"]), limit["config"]
+            total, hours = int(config["quota_total"]), int(config["quota_duration"]) // 3600
+        except (KeyError, TypeError, ValueError):
+            return "Instagram did not say how much of its daily limit is used"
+        return f"{used} of {total} posts used in the last {hours} hours, says Instagram"
 
     def create(
         self,
@@ -127,16 +140,16 @@ class Instagram:
         save: Callable[[Checkpoint], None],
         retry_unknown: bool = False,
         thumbnail: Path | None = None,
+        publish_by: datetime | None = None,
     ) -> Created:
         publication = _Publication(self, post, path, dict(checkpoint or {}), save)
         try:
-            return publication.run(retry_unknown)
+            return publication.run(retry_unknown, publish_by)
         except PublishError as error:
             if publication.progress.get("publishing"):
                 raise OutcomeUnknown(
                     f"Instagram may have published the post: {error}. Run the same again to ask "
-                    "Instagram; if it still cannot say, look at the profile and retry it as "
-                    "unknown only if it is not there"
+                    "Instagram; if it still cannot say, look at the profile"
                 ) from error
             raise
 
@@ -165,16 +178,18 @@ class Instagram:
         url = f"{self._graph_url}/{page.instagram_id}/{edge}"
         return self._call(account, page.token, "POST", url, data=form)
 
-    def upload(self, account: str, container: str, asset: BinaryIO, offset: int, size: int) -> None:
+    def upload(
+        self, account: str, container: str, asset: BinaryIO, offset_bytes: int, size_bytes: int
+    ) -> None:
         def rest() -> Iterator[bytes]:
-            asset.seek(offset)
+            asset.seek(offset_bytes)
             while chunk := asset.read(CHUNK_BYTES):
                 yield chunk
 
         headers = {
-            "offset": str(offset),
-            "file_size": str(size),
-            "Content-Length": str(size - offset),
+            "offset": str(offset_bytes),
+            "file_size": str(size_bytes),
+            "Content-Length": str(size_bytes - offset_bytes),
         }
         url = f"{self._upload_url}/{container}"
         token = self.page(account).token
@@ -282,7 +297,7 @@ class _Publication:
         self._save, self.progress = save, progress
         self._clock, self._account = instagram.clock, post.account
 
-    def run(self, retry_unknown: bool) -> Created:
+    def run(self, retry_unknown: bool, publish_by: datetime | None) -> Created:
         username = self._instagram.page(self._account).username
         try:
             with self._path.open("rb") as asset:
@@ -294,7 +309,7 @@ class _Publication:
                     if "image_url" not in fields and not self.progress.get("uploaded"):
                         self._upload(asset, fields)
                     if self._wait() == "FINISHED":
-                        self._publish()
+                        self._publish(publish_by)
         except OSError as error:
             raise PublishError(f"cannot read {self._path.name}: {error.strerror}") from error
         return self._created(username, content)
@@ -310,6 +325,8 @@ class _Publication:
             fields["caption"] = self._post.description
         if self._post.ai_generated is not None:
             fields["is_ai_generated"] = str(self._post.ai_generated).lower()
+        if self._post.paid_placement:
+            fields["is_paid_partnership"] = "true"
         return fields
 
     def _is_out(self, content: str, retry_unknown: bool) -> bool:
@@ -351,10 +368,12 @@ class _Publication:
         size_bytes = os.fstat(asset.fileno()).st_size
 
         def send_the_rest() -> None:
-            offset = self._kept_bytes()  # asked each time: a lost connection keeps what arrived
-            if offset < size_bytes:
+            offset_bytes = (
+                self._kept_bytes()
+            )  # asked each time: a lost connection keeps what arrived
+            if offset_bytes < size_bytes:
                 self._instagram.upload(
-                    self._account, self.progress["container"], asset, offset, size_bytes
+                    self._account, self.progress["container"], asset, offset_bytes, size_bytes
                 )
 
         try:
@@ -385,7 +404,10 @@ class _Publication:
                 self._clock.sleep(wait_seconds)
         raise PublishError("Instagram is still processing it: run the same again in a few minutes")
 
-    def _publish(self) -> None:
+    def _publish(self, publish_by: datetime | None) -> None:
+        # Asked here, after every wait: the Mac may have slept through one.
+        if publish_by and self._clock.now() > publish_by:
+            raise PublishError("its date passed too long ago to send it by itself")
         self._mark(publishing=True)
         form = {"creation_id": self.progress["container"]}
         try:

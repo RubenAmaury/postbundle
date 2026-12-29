@@ -329,14 +329,26 @@ def test_the_video_is_added_to_its_playlist_once(rig: Rig) -> None:
     assert rig.fake.playlist == [("PL1", "video-0")]
 
 
-def test_a_failed_playlist_keeps_the_video_and_the_next_run_only_adds_it(rig: Rig) -> None:
+def test_a_failed_playlist_does_not_fail_the_video_and_the_next_run_only_adds_it(
+    rig: Rig,
+) -> None:
     rig.fake.faults = [("GET /youtube/v3/playlistItems", error(404, "playlistNotFound", "None."))]
-    failure = rig.fail(draft(playlist="PL1"))
-    assert "uploaded, but not added to playlist PL1" in str(failure)
-    assert failure.created and failure.created.network_id == "video-0"
-    assert rig.create(draft(playlist="PL1")).network_id == "video-0"
+    post = scheduled().model_copy(update={"playlist": "PL1"})
+    created = rig.create(post)
+    assert (created.status, created.publish_at) == ("scheduled", post.publish_at)
+    assert created.unfinished and "not in playlist PL1" in created.notes[0]
+    assert "None." in created.notes[0]
+
+    created = rig.create(post)
+    assert (created.unfinished, created.notes) == (False, manual_steps(0))
     assert len(rig.fake.uploads) == 1
     assert rig.fake.playlist == [("PL1", "video-0")]
+
+
+def test_the_quota_is_the_documented_limit_and_where_to_see_the_rest(rig: Rig) -> None:
+    quota = rig.youtube.quota("youtube:es")
+    assert "100 uploads a day" in quota and "https://console.cloud.google.com/" in quota
+    assert rig.fake.requests == []
 
 
 def test_a_token_never_goes_to_an_address_that_is_not_youtubes(rig: Rig) -> None:

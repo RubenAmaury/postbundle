@@ -1,6 +1,6 @@
 """Posts Instagram has no drafts for: `post` holds them, `publish` sends them, `status` tells."""
 
-import fcntl
+import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -18,7 +18,7 @@ from fake_instagram import (
 )
 from fake_server import FakeClock, MemoryTokens
 
-from postbundle.journal import PostStatus
+from postbundle.journal import Journal, PostStatus
 from postbundle.manifest import Network
 from postbundle.ports import MediaInfo, Publisher
 from postbundle.posting import DueReport, Report, post, publish, run_due, status
@@ -56,9 +56,10 @@ class Creator:
     def publishers(self) -> dict[Network, Publisher]:
         return {"instagram": instagram_at(self.fake.url, self.config, self.tokens, self.clock)}
 
-    def post(self, manifest: str = MANIFEST) -> Report:
-        (self.bundle / "post.yaml").write_text(manifest)
-        return post(self.bundle, Probe(), self.config, self.state, self.publishers(), self.clock)
+    def post(self, manifest: str = MANIFEST, bundle: Path | None = None) -> Report:
+        bundle = bundle or self.bundle
+        (bundle / "post.yaml").write_text(manifest)
+        return post(bundle, Probe(), self.config, self.state, self.publishers(), self.clock)
 
     def publish(self, name: str = NAME, retry_unknown: bool = False) -> Report:
         return publish(name, self.config, self.state, self.publishers(), self.clock, retry_unknown)
@@ -156,6 +157,51 @@ def test_posting_again_holds_the_edited_post(creator: Creator) -> None:
     assert (reel.fields["caption"], reel.data) == ("Edited", b"video b")
 
 
+@pytest.mark.parametrize("manifest", [MANIFEST, PUBLIC])
+def test_another_folder_with_the_same_id_does_not_replace_what_is_held(
+    creator: Creator, tmp_path: Path, manifest: str
+) -> None:
+    creator.post()
+    copy = tmp_path / "copy"
+    shutil.copytree(creator.bundle, copy)
+    result = creator.post(manifest.replace("Hello", "Other"), copy)
+    assert rules(result) == ["held_from_another_folder"]
+    assert str(creator.bundle) in result.errors[0].message
+    assert str(copy) in result.errors[0].message
+    assert creator.fake.requests == []
+
+    (creator.bundle / "post.yaml").write_text("half an edit: [")
+    assert rules(creator.post(bundle=copy)) == ["held_from_another_folder"]
+    creator.post()
+    assert creator.publish().posts[0].status == "public"
+    assert creator.fake.containers[0].fields["caption"] == "Hello"
+
+
+@pytest.mark.parametrize("left_behind", ["nothing", "another id"])
+def test_a_moved_folder_is_held_again(creator: Creator, tmp_path: Path, left_behind: str) -> None:
+    creator.post()
+    old, creator.bundle = creator.bundle, creator.bundle.rename(tmp_path / "moved")
+    if left_behind == "another id":
+        old.mkdir()
+        (old / "post.yaml").write_text(MANIFEST.replace("launch", "next"))
+    assert creator.post().posts[0].status == "held"
+    assert creator.publish().posts[0].status == "public"
+
+
+def test_a_post_held_and_named_as_typed_is_the_file_on_disk(creator: Creator) -> None:
+    creator.post(MANIFEST.replace("a.mp4", "A.mp4"))
+    assert creator.row().asset_path == "a.mp4"
+    with closing(sqlite3.connect(creator.state / "journal.db")) as db:  # as an older version did
+        db.execute(
+            "UPDATE posts SET asset_path = 'A.mp4', held = json_set(held, '$.post.asset_path', "
+            "'A.mp4')"
+        )
+        db.commit()
+    assert creator.publish(NAME).posts[0].status == "public"
+    assert creator.post().posts[0].status == "public"
+    assert len(creator.fake.containers) == 1
+
+
 def test_a_failed_publish_says_why_and_can_be_repeated(creator: Creator) -> None:
     creator.post()
     creator.fake.faults = [("POST /media_publish", graph_error(9, "Daily limit reached")[:2])]
@@ -174,6 +220,8 @@ def test_an_unknown_post_is_never_repeated_without_the_creators_word(
     if manifest == MANIFEST:
         creator.publish()
     assert creator.status() == "unknown"
+    again = f"publish {NAME} --retry-unknown" if manifest == MANIFEST else f"--retry-unknown {NAME}"
+    assert again in str(creator.row().error)
     assert creator.post(manifest).posts[0].status == "unknown"
     if manifest == MANIFEST:
         assert creator.publish().posts[0].status == "unknown"
@@ -355,11 +403,78 @@ def test_a_slot_that_passes_while_the_run_waits_is_not_sent(creator: Creator) ->
     assert creator.fake.containers == []
 
 
-def test_run_due_waits_for_another_run(creator: Creator) -> None:
+def test_a_mac_asleep_while_instagram_processes_the_video_does_not_publish_on_waking(
+    creator: Creator,
+) -> None:
     creator.post(dated())
     creator.clock.time += HOUR
-    with (creator.state / "post.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        assert rules(creator.run_due()) == ["already_running"]
-    assert creator.fake.requests == []
+    publishers = creator.publishers()
+    sleep = creator.clock.sleep
+
+    def lid_closed(seconds: float) -> None:
+        sleep(seconds + 5 * 3600)
+
+    creator.clock.sleep = lid_closed  # type: ignore[method-assign]
+    [late] = run_due(creator.config, creator.state, publishers, creator.clock).posts
+    assert late.missed and "too long ago" in str(late.error)
+    assert creator.fake.published == []
+    assert creator.publish().posts[0].status == "public"  # the creator has no such limit
+    assert creator.fake.published == [0]
+
+
+def test_a_post_cut_short_while_going_out_may_be_out(
+    creator: Creator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creator.post(dated())
+    creator.clock.time += HOUR
+
+    def killed(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr("postbundle.instagram.Instagram.create", killed)
+        creator.run_due()
+    creator.clock.time += 5 * HOUR
+    row = creator.row()
+    assert (row.status, row.missed) == ("uploading", False)
+    assert "may be out" in row.notes[0] and "asks Instagram first" in row.notes[0]
+    assert f"postbundle publish {NAME}" in row.notes[0]
+
+
+def test_run_due_carries_on_past_a_bundle_another_run_is_posting(
+    creator: Creator, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    shutil.copytree(creator.bundle, other)
+    creator.post(dated())
+    creator.post(dated().replace("launch", "other"), other)
+    creator.clock.time += HOUR
+    with closing(Journal(creator.state)) as journal, journal.posting("launch"):
+        busy, out = creator.run_due().posts
+    assert (busy.bundle_id, busy.status, out.bundle_id, out.status) == (
+        "launch",
+        "held",
+        "other",
+        "public",
+    )
+    assert "another postbundle is posting" in str(busy.error)
+    assert creator.row().error is None
     assert [p.status for p in creator.run_due().posts] == ["public"]
+
+
+def test_run_due_looks_again_at_a_post_once_it_has_its_bundle(
+    creator: Creator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between the list and the lock, another run can give the post a new date."""
+    creator.post(dated())
+    creator.clock.time += HOUR
+    posting = Journal.posting
+
+    def late_lock(journal: Journal, bundle_id: str) -> object:
+        monkeypatch.setattr(Journal, "posting", posting)
+        creator.post(dated("2026-12-29T18:00:00Z"))
+        return posting(journal, bundle_id)
+
+    monkeypatch.setattr(Journal, "posting", late_lock)
+    assert creator.run_due().posts == []
+    assert creator.row().status == "held" and creator.fake.requests == []

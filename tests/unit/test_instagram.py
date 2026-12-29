@@ -1,7 +1,7 @@
 """The Instagram adapter against the fake Graph server: what it sends, how it takes the answers."""
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,13 +56,18 @@ class Rig:
     def new_process(self) -> None:
         self.instagram = instagram_at(self.fake.url, self.config, self.tokens, self.clock)
 
-    def create(self, post: PlannedPost | None = None, retry_unknown: bool = False) -> Created:
+    def create(
+        self,
+        post: PlannedPost | None = None,
+        retry_unknown: bool = False,
+        publish_by: datetime | None = None,
+    ) -> Created:
         def save(checkpoint: Checkpoint) -> None:
             self.checkpoint = dict(checkpoint)
 
         self.new_process()
         return self.instagram.create(
-            post or planned(), self.asset, self.checkpoint, save, retry_unknown
+            post or planned(), self.asset, self.checkpoint, save, retry_unknown, None, publish_by
         )
 
     def fail(self, kind: type[PublishError] = PublishError) -> str:
@@ -114,6 +119,29 @@ def test_an_undeclared_ai_label_is_left_out_and_reported(rig: Rig) -> None:
     created = rig.create(planned(ai_generated=None))
     assert "is_ai_generated" not in rig.fake.containers[0].fields
     assert "ai_generated was not declared" in created.notes[0]
+
+
+def test_a_paid_placement_gets_metas_paid_partnership_label(rig: Rig) -> None:
+    rig.create(planned(paid_placement=True))
+    assert rig.fake.containers[0].fields["is_paid_partnership"] == "true"
+
+
+def test_a_post_ready_after_its_latest_time_is_not_published_until_asked(rig: Rig) -> None:
+    """The Mac can sleep while Instagram processes the video."""
+    with pytest.raises(PublishError, match="too long ago") as raised:
+        rig.create(publish_by=rig.clock.now() + timedelta(seconds=4))  # it is ready after 5
+    assert not isinstance(raised.value, OutcomeUnknown)
+    assert rig.fake.sent(PUBLISH) == []
+    assert rig.create() == REEL
+    assert len(rig.fake.containers) == 1
+
+
+def test_the_quota_is_what_instagram_says_and_nothing_else(rig: Rig) -> None:
+    assert "2 of 50 posts used in the last 24 hours" in rig.instagram.quota(ACCOUNT)
+    limit = "GET /v27.0/33/content_publishing_limit"
+    rig.fake.faults = [(limit, (200, {"data": []})), (limit, graph_error(10, "Denied")[:2])]
+    assert "did not say" in rig.instagram.quota(ACCOUNT)
+    assert "Denied" in rig.instagram.quota(ACCOUNT)
 
 
 def test_an_upload_cut_short_goes_on_from_what_arrived(rig: Rig) -> None:
