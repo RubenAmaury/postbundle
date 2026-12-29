@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from fake_youtube import FakeYouTube
 from mcp import Client, StdioServerParameters
 
 pytestmark = pytest.mark.anyio
@@ -36,3 +37,54 @@ async def test_an_mcp_client_validates_and_plans_the_sample_bundle(
         ("instagram:brand", "draft", "Sample product: a sample video"),
         ("tiktok:brand", "draft", "Sample product: a sample video"),
     ]
+
+
+async def test_an_mcp_client_posts_a_draft_and_reads_its_status(
+    postbundle_bin: str, sample_bundle: Path, sample_config_home: Path, tmp_path: Path
+) -> None:
+    config = sample_config_home / "postbundle" / "config.toml"
+    config.write_text('[accounts.youtube.es]\nclient_id = "client-id"\n')
+    video = (sample_bundle / "long.mp4").read_bytes()
+    (tmp_path / "long.mp4").write_bytes(video)
+    (tmp_path / "post.yaml").write_text(
+        "id: release\nassets: {long: {path: long.mp4}}\n"
+        'posts: [{asset: long, account: "youtube:es", title: Launch, ai_generated: true, '
+        "made_for_kids: false, paid_placement: false}]"
+    )
+    here = Path(__file__).parent
+    with FakeYouTube() as fake:
+        env = {
+            "XDG_CONFIG_HOME": str(sample_config_home),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": f"{here / 'fake_wiring'}:{here.parent}",
+            "FAKE_YOUTUBE_URL": fake.url,
+        }
+        params = StdioServerParameters(command=postbundle_bin, args=["mcp"], env=env)
+        async with Client(params) as client:
+            results = {
+                name: (await client.call_tool(name, {"bundle": str(tmp_path)})).structured_content
+                for name in ("validate", "plan", "post", "status")
+            }
+    assert results["validate"] == {"valid": True, "errors": []}
+    assert results["plan"] is not None and results["plan"]["posts"][0]["privacy"] == "private"
+    assert results["post"] == {
+        "valid": True,
+        "errors": [],
+        "bundle_id": "release",
+        "posts": [
+            {
+                "asset_path": "long.mp4",
+                "account": "youtube:es",
+                "status": "draft",
+                "network_id": "video-0",
+                "url": "https://studio.youtube.com/video/video-0/edit",
+                "error": None,
+                "notes": [],
+            }
+        ],
+    }
+    assert results["status"] == results["post"]
+    [upload] = fake.uploads
+    assert upload.data == video
+    assert upload.resource["status"]["privacyStatus"] == "private"

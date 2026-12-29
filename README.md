@@ -23,16 +23,30 @@ git clone --depth 1 https://github.com/RubenAmaury/postbundle
 cd postbundle
 mkdir -p ~/.config/postbundle
 cp -n examples/config.toml ~/.config/postbundle/config.toml  # keeps a config you already have
-postbundle doctor
 postbundle validate examples/sample-bundle
 postbundle plan examples/sample-bundle
 ```
 
+`postbundle doctor` checks your setup; it reports the made-up YouTube accounts as not connected.
+
 For your own content, copy the sample folder, put your files in it, edit its `post.yaml`, and name your accounts in `~/.config/postbundle/config.toml`.
+
+## Post to YouTube
+
+[Set up your Google app and log in](https://github.com/RubenAmaury/postbundle/blob/main/docs/youtube-setup.md) once per account, then:
+
+```sh
+postbundle post path/to/bundle
+postbundle status path/to/bundle
+```
+
+Each video goes up as a private draft with its metadata, and both commands print its YouTube Studio link. So far `post` makes only YouTube drafts: a bundle that also has a scheduled or public YouTube post, or a post for another network, is refused before anything is uploaded.
+
+Run `post` again when a post failed or was cut short: it continues that upload and skips the posts already there. A post is `unknown` when the connection was lost at the very end and YouTube cannot say whether it has the video. Look in Studio, and only if it is not there run `postbundle post --retry-unknown path/to/bundle`.
 
 ## Use it from a coding agent
 
-Add the MCP server to your agent, then ask it to validate or plan a bundle by its full path. The first start downloads the package, so run `uvx postbundle version` once before.
+Add the MCP server to your agent, then ask it to validate, plan or post a bundle by its full path. The first start downloads the package, so run `uvx postbundle version` once before.
 
 **Claude Code**
 
@@ -67,12 +81,15 @@ args = ["postbundle", "mcp"]
 ## Commands
 
 - `postbundle version`: the installed version.
-- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, with a fix for each failing check.
+- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube account is connected, with a fix for each failing check.
 - `postbundle validate <bundle>`: checks every asset and text against the rules of each network it goes to. Uploads nothing.
 - `postbundle plan <bundle>`: lists every post the bundle would create, with its final metadata, mode and date. Uploads nothing.
+- `postbundle auth youtube --account <name>`: connects a YouTube account in the browser.
+- `postbundle post <bundle>`: creates the bundle's posts, or none if any of them cannot be created.
+- `postbundle status <bundle>`: shows what became of each post, with its link and what is left for you to do.
 - `postbundle mcp`: the MCP server over stdio, for Claude Code, Claude Desktop, Codex or any MCP client.
 
-`validate` and `plan` are MCP tools too, with structured results.
+`validate`, `plan`, `post` and `status` are MCP tools too, with structured results.
 
 ## Bundles
 
@@ -82,7 +99,7 @@ A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle]
 - **Metadata** comes from `defaults`, then `networks`, then `accounts`, then the post itself; the last one that sets a field wins, and `null` clears it. `description` is the caption on Instagram and TikTok.
 - **Variables** are names you choose under `variables` at any of those levels, written `{{name}}` in a title, description or tag. Quote a text that starts with one.
 - **Mode** is set on each post: `draft` (the default), `scheduled` (needs `publish_at`, with its timezone) or `public`. TikTok takes only drafts.
-- **Labels** you leave out (`ai_generated`, `made_for_kids`, `paid_placement`) show as undeclared, never as "no".
+- **Labels:** YouTube needs `made_for_kids` and `paid_placement`, so a YouTube post without them is an error; one line in `defaults` covers every post. An `ai_generated` you leave out is not declared, and `post` reminds you.
 - **Images for Instagram** need the asset's `public_url`: Instagram takes an image only from a public address.
 - `id` names the bundle in the record of what was posted, so keep it once you have posted.
 

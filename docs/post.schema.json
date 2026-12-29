@@ -98,7 +98,7 @@
             }
           ],
           "default": null,
-          "description": "YouTube: directed at children.",
+          "description": "Directed at children. YouTube needs true or false.",
           "title": "Made For Kids"
         },
         "paid_placement": {
@@ -111,7 +111,7 @@
             }
           ],
           "default": null,
-          "description": "Contains paid product placement.",
+          "description": "Contains paid product placement. YouTube needs true or false.",
           "title": "Paid Placement"
         },
         "category": {
@@ -251,7 +251,7 @@
             }
           ],
           "default": null,
-          "description": "YouTube: directed at children.",
+          "description": "Directed at children. YouTube needs true or false.",
           "title": "Made For Kids"
         },
         "paid_placement": {
@@ -264,7 +264,7 @@
             }
           ],
           "default": null,
-          "description": "Contains paid product placement.",
+          "description": "Contains paid product placement. YouTube needs true or false.",
           "title": "Paid Placement"
         },
         "category": {

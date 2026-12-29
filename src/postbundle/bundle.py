@@ -60,7 +60,7 @@ def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
         return Plan(valid=False, errors=error.problems, bundle_id=None, posts=[])
 
     errors: list[Problem] = []
-    accounts: set[str] | None = None
+    accounts: dict[str, dict[str, Any]] | None = None
     try:
         accounts = read_accounts(config)
     except ConfigError as error:

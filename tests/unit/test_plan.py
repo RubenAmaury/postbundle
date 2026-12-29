@@ -79,6 +79,9 @@ assets:
   cover: {path: cover.jpg, public_url: "https://example.com/cover.jpg"}
   notes: {path: notes.txt}
 """
+# YouTube needs both of these declared, one way or the other.
+DECLARED = "networks: {youtube: {made_for_kids: false, paid_placement: false}}\n"
+MANIFEST = ASSETS + DECLARED
 
 
 def test_plan_lists_every_post_with_its_resolved_metadata_mode_and_date(
@@ -94,7 +97,8 @@ defaults:
   ai_generated: true
   variables: {product: Widget, episode: 1}
 networks:
-  youtube: {category: 28, made_for_kids: false, description: "Episode {{episode}}"}
+  youtube: {category: 28, made_for_kids: false, paid_placement: false,
+            description: "Episode {{episode}}"}
 accounts:
   "youtube:es": {title: "Lanzamiento: {{product}}", variables: {product: Aparato}}
 posts:
@@ -122,7 +126,7 @@ posts:
     assert es.description == "Episode 7"
     assert es.tags == ["launch", "Aparato"]
     assert (es.ai_generated, es.made_for_kids, es.category) == (True, False, 28)
-    assert es.paid_placement is None
+    assert es.paid_placement is False
 
     assert en.title == "Launch: Widget"
     assert en.description == "Episode 1"
@@ -137,7 +141,7 @@ posts:
 
 
 def test_validate_returns_the_errors_without_the_posts(workspace: Workspace) -> None:
-    workspace.plan(ASSETS + 'posts: [{asset: long, account: "youtube:es"}]')
+    workspace.plan(MANIFEST + 'posts: [{asset: long, account: "youtube:es"}]')
     result = validate(workspace.bundle, FakeProbe(), workspace.config)
     assert not result.valid
     assert [(e.rule, e.asset, e.account, e.network) for e in result.errors] == [
@@ -163,13 +167,13 @@ def test_validate_returns_the_errors_without_the_posts(workspace: Workspace) -> 
     ],
 )
 def test_a_wrong_post_is_an_error_that_names_it(workspace: Workspace, post: str, rule: str) -> None:
-    manifest = ASSETS + f'posts: [{{asset: long, account: "youtube:es", title: T, {post}}}]'
+    manifest = MANIFEST + f'posts: [{{asset: long, account: "youtube:es", title: T, {post}}}]'
     assert workspace.problems(manifest) == [(rule, "long", "youtube:es", "youtube")]
 
 
 def test_variable_values_are_text_and_are_never_expanded_again(workspace: Workspace) -> None:
     result = workspace.plan(
-        ASSETS
+        MANIFEST
         + 'posts: [{asset: long, account: "youtube:es", title: "{{a}}", '
         + 'variables: {a: "{{b}}", b: no}}]'.replace("b: no", 'b: "no"')
     )
@@ -179,7 +183,7 @@ def test_variable_values_are_text_and_are_never_expanded_again(workspace: Worksp
 
 def test_an_unknown_account_is_an_error_in_posts_and_in_overrides(workspace: Workspace) -> None:
     manifest = (
-        ASSETS
+        MANIFEST
         + 'accounts: {"tiktok:typo": {title: T}}\n'
         + 'posts: [{asset: long, account: "youtube:fr", title: T}]'
     )
@@ -191,21 +195,34 @@ def test_an_unknown_account_is_an_error_in_posts_and_in_overrides(workspace: Wor
 
 def test_without_a_config_file_every_account_is_unknown(workspace: Workspace) -> None:
     workspace.config.unlink()
-    manifest = ASSETS + 'posts: [{asset: long, account: "youtube:es", title: T}]'
+    manifest = MANIFEST + 'posts: [{asset: long, account: "youtube:es", title: T}]'
     [error] = workspace.plan(manifest).errors
     assert error.rule == "unknown_account"
     assert str(workspace.config) in error.message
 
 
-@pytest.mark.parametrize("text", ["not toml", "accounts = 3", "[accounts]\nyoutube = 1"])
+@pytest.mark.parametrize("field", ["made_for_kids", "paid_placement"])
+def test_a_youtube_post_must_declare_what_youtube_needs_to_know(
+    workspace: Workspace, field: str
+) -> None:
+    declared = {"made_for_kids": True, "paid_placement": True} | {field: None}
+    post = json.dumps({"asset": "long", "account": "youtube:es", "title": "T"} | declared)
+    [error] = workspace.plan(ASSETS + f"posts: [{post}]").errors
+    assert (error.rule, error.asset, error.account) == (f"{field}_undeclared", "long", "youtube:es")
+    assert field in error.message
+
+
+@pytest.mark.parametrize(
+    "text", ["[accounts.youtube]\nes = 1", "not toml", "accounts = 3", "[accounts]\nyoutube = 1"]
+)
 def test_a_broken_config_is_one_error(workspace: Workspace, text: str) -> None:
     workspace.config.write_text(text)
-    manifest = ASSETS + 'posts: [{asset: long, account: "youtube:es", title: T}]'
+    manifest = MANIFEST + 'posts: [{asset: long, account: "youtube:es", title: T}]'
     assert workspace.problems(manifest) == [("invalid_config", None, None, None)]
 
 
 def test_tiktok_takes_only_drafts(workspace: Workspace) -> None:
-    manifest = ASSETS + 'posts: [{asset: short, account: "tiktok:brand", mode: public}]'
+    manifest = MANIFEST + 'posts: [{asset: short, account: "tiktok:brand", mode: public}]'
     assert workspace.problems(manifest) == [("mode_unsupported", "short", "tiktok:brand", "tiktok")]
 
 
@@ -213,7 +230,7 @@ def test_the_same_file_twice_for_one_account_is_a_duplicate(workspace: Workspace
     manifest = """
 id: launch
 assets: {a: {path: long.mp4}, b: {path: ./long.mp4}}
-defaults: {title: T}
+defaults: {title: T, made_for_kids: false, paid_placement: false}
 posts: [{asset: a, account: "youtube:es"}, {asset: b, account: "youtube:es"},
         {asset: b, account: "youtube:en"}]
 """
@@ -221,7 +238,7 @@ posts: [{asset: a, account: "youtube:es"}, {asset: b, account: "youtube:es"},
 
 
 def test_an_undeclared_asset_is_an_error(workspace: Workspace) -> None:
-    manifest = ASSETS + 'posts: [{asset: nope, account: "youtube:es", title: T}]'
+    manifest = MANIFEST + 'posts: [{asset: nope, account: "youtube:es", title: T}]'
     assert workspace.problems(manifest) == [("unknown_asset", "nope", "youtube:es", "youtube")]
 
 
@@ -248,7 +265,7 @@ def test_an_asset_must_be_a_readable_file_inside_the_bundle(
     manifest = f"""
 id: launch
 assets: {{a: {{path: "{path.replace("{root}", str(root))}"}}}}
-posts: [{{asset: a, account: "youtube:es", title: T}}]
+posts: [{{asset: a, account: "youtube:es", title: T, made_for_kids: false, paid_placement: false}}]
 """
     assert workspace.problems(manifest, probe) == [(rule, "a", "youtube:es", "youtube")]
 
@@ -259,20 +276,20 @@ posts: [{{asset: a, account: "youtube:es", title: T}}]
         ("id: [", "post.yaml"),
         ("- a list", "object"),
         ("id: launch\nassets: {}\nposts: []", "posts"),
-        (ASSETS + "posts: [{asset: long, account: es}]", "posts.0.account"),
-        (ASSETS + 'posts: [{asset: long, account: "youtube:es", titel: T}]', "posts.0.titel"),
-        (ASSETS + 'posts: [{asset: long, account: "youtube:es", title: 3}]', "posts.0.title"),
+        (MANIFEST + "posts: [{asset: long, account: es}]", "posts.0.account"),
+        (MANIFEST + 'posts: [{asset: long, account: "youtube:es", titel: T}]', "posts.0.titel"),
+        (MANIFEST + 'posts: [{asset: long, account: "youtube:es", title: 3}]', "posts.0.title"),
         (
-            ASSETS
+            MANIFEST
             + 'posts: [{asset: long, account: "youtube:es", publish_at: 2027-03-01T09:00:00}]',
             "timezone",
         ),
         (
-            ASSETS + 'posts: [{asset: long, account: "youtube:es", publish_at: 1800000000}]',
+            MANIFEST + 'posts: [{asset: long, account: "youtube:es", publish_at: 1800000000}]',
             "posts.0.publish_at",
         ),
         # mode is set post by post, so nothing goes public by inheritance
-        (ASSETS + 'defaults: {mode: public}\nposts: [{asset: a, account: "youtube:es"}]', "mode"),
+        (MANIFEST + 'defaults: {mode: public}\nposts: [{asset: a, account: "youtube:es"}]', "mode"),
         ("id: a\nid: b", "duplicate key"),
         ("a: &x [1]\nb: *x", "alias"),
         ("id: !!binary aGk=", "post.yaml"),
@@ -291,7 +308,7 @@ def test_a_manifest_that_breaks_the_schema_is_an_error_that_says_where(
 
 
 def test_a_schema_error_in_a_post_names_its_asset_and_account(workspace: Workspace) -> None:
-    manifest = ASSETS + 'posts: [{asset: long, account: "youtube:es", mode: later}]'
+    manifest = MANIFEST + 'posts: [{asset: long, account: "youtube:es", mode: later}]'
     assert workspace.problems(manifest) == [("invalid_manifest", "long", "youtube:es", "youtube")]
 
 
@@ -304,7 +321,7 @@ HOUR = 3600
 
 
 def rules_broken(workspace: Workspace, account: str, media: MediaInfo) -> list[str]:
-    manifest = ASSETS + f'posts: [{{asset: long, account: "{account}", title: T}}]'
+    manifest = MANIFEST + f'posts: [{{asset: long, account: "{account}", title: T}}]'
     errors = workspace.plan(manifest, FakeProbe(long_mp4=media)).errors
     assert all((e.asset, e.account) == ("long", account) for e in errors)
     return [e.rule for e in errors]
@@ -371,7 +388,7 @@ def test_media_over_a_limit_breaks_that_rule(
 
 @pytest.mark.parametrize("account", ["youtube:es", "instagram:brand", "tiktok:brand"])
 def test_no_network_takes_a_text_asset(workspace: Workspace, account: str) -> None:
-    manifest = ASSETS + f'posts: [{{asset: notes, account: "{account}", title: T}}]'
+    manifest = MANIFEST + f'posts: [{{asset: notes, account: "{account}", title: T}}]'
     assert [e.rule for e in workspace.plan(manifest).errors] == ["kind_unsupported"]
 
 
@@ -398,7 +415,7 @@ def test_text_limits(
     workspace: Workspace, account: str, fields: dict[str, object], rules: list[str]
 ) -> None:
     post = json.dumps({"asset": "short", "account": account} | fields, ensure_ascii=False)
-    assert [e.rule for e in workspace.plan(ASSETS + f"posts: [{post}]").errors] == rules
+    assert [e.rule for e in workspace.plan(MANIFEST + f"posts: [{post}]").errors] == rules
 
 
 def test_a_manifest_linked_from_outside_the_bundle_is_refused_unread(workspace: Workspace) -> None:

@@ -21,7 +21,8 @@ async def test_validate_and_plan_return_structured_errors(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     (tmp_path / "post.yaml").write_text(
         "id: launch\nassets: {a: {path: a.mp4}}\n"
-        'posts: [{asset: a, account: "youtube:es", title: T}]'
+        'posts: [{asset: a, account: "youtube:es", title: T,'
+        " made_for_kids: false, paid_placement: false}]"
     )
     async with Client(server) as client:
         validation = await client.call_tool("validate", {"bundle": str(tmp_path)})

@@ -27,6 +27,20 @@ def test_validate_and_plan_accept_the_sample_bundle(
         assert (result.returncode, result.stderr) == (0, ""), result.stdout
 
 
+def test_status_reads_an_empty_journal(
+    postbundle_bin: str, sample_bundle: Path, sample_config_home: Path, tmp_path: Path
+) -> None:
+    env = os.environ | {
+        "XDG_CONFIG_HOME": str(sample_config_home),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+    result = subprocess.run(
+        [postbundle_bin, "status", str(sample_bundle)], capture_output=True, text=True, env=env
+    )
+    assert (result.returncode, result.stderr) == (0, ""), result.stdout
+    assert "long.mp4 -> youtube:es  not_posted" in result.stdout
+
+
 def test_validate_refuses_a_playlist_disguised_as_a_video(
     postbundle_bin: str, tmp_path: Path, sample_config_home: Path
 ) -> None:
@@ -35,6 +49,7 @@ def test_validate_refuses_a_playlist_disguised_as_a_video(
     )
     (tmp_path / "post.yaml").write_text(
         "id: a\nassets: {a: {path: evil.mp4}}\n"
+        "defaults: {made_for_kids: false, paid_placement: false}\n"
         'posts: [{asset: a, account: "youtube:es", title: T}]\n'
     )
     env = os.environ | {"XDG_CONFIG_HOME": str(sample_config_home)}

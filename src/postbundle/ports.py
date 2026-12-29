@@ -1,11 +1,12 @@
-"""The core's ports. Adapters implement them; the core depends only on these.
+"""The core's ports. Adapters implement them; the core depends only on these."""
 
-`Publisher`, `TokenStore` and `Clock` are empty until the tickets that use them give them methods.
-"""
-
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from postbundle.bundle import PlannedPost
 
 
 @dataclass(frozen=True)
@@ -27,12 +28,72 @@ class ProbeError(Exception):
     """The asset is not a video or an image the probe can read; the message says why."""
 
 
+@dataclass(frozen=True)
+class Created:
+    """A post as it is on the network. `notes` are what the creator still has to know or do."""
+
+    network_id: str
+    url: str
+    notes: list[str]
+
+
+class PublishError(Exception):
+    """The post did not go out as asked; the message says why, and never holds a token.
+
+    `created` is set when the network has the post but something after it failed.
+    """
+
+    def __init__(self, message: str, created: Created | None = None) -> None:
+        super().__init__(message)
+        self.created = created
+
+
+class TransientError(PublishError):
+    """Worth another try (see `retrying`)."""
+
+    def __init__(self, message: str, retry_after_seconds: float = 0) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class OutcomeUnknown(PublishError):
+    """The network may have the post: sending it again could create a second one."""
+
+
+Checkpoint = dict[str, Any]
+
+
 class Publisher(Protocol):
     """Creates posts on one network (one adapter per network)."""
 
+    def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
+        """The rule and the reason when this adapter cannot create the post as asked."""
+
+    def account_problem(self, account: str) -> str | None:
+        """Why the account cannot be posted to right now (no token, an expired one), and the fix."""
+
+    def create(
+        self,
+        post: "PlannedPost",
+        path: Path,
+        checkpoint: Checkpoint | None,
+        save: Callable[[Checkpoint], None],
+        retry_unknown: bool = False,
+    ) -> Created:
+        """Creates the post, or finishes one an earlier run left at `checkpoint`.
+
+        `save` puts a new checkpoint in the journal before a step that must not be repeated blindly.
+        Raises PublishError, or OutcomeUnknown while the network may have the post and cannot say;
+        `retry_unknown` is the creator's word that it does not have it.
+        """
+
 
 class TokenStore(Protocol):
-    """Keeps each account's tokens (the OS keychain in production)."""
+    """Keeps each account's token (the OS keychain in production). Raises PublishError."""
+
+    def get(self, account: str) -> str | None: ...
+
+    def set(self, account: str, token: str) -> None: ...
 
 
 class MediaProbe(Protocol):
@@ -42,4 +103,6 @@ class MediaProbe(Protocol):
 
 
 class Clock(Protocol):
-    """Tells the time, so scheduling is testable."""
+    """Time, so waiting is testable."""
+
+    def sleep(self, seconds: float) -> None: ...

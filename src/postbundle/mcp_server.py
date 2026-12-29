@@ -5,10 +5,11 @@ from typing import TypedDict
 
 from mcp.server.mcpserver import MCPServer
 
-from postbundle import __version__
+from postbundle import __version__, posting
 from postbundle import bundle as core
-from postbundle.config import config_file
+from postbundle.config import config_file, state_dir
 from postbundle.ffprobe import Ffprobe
+from postbundle.wiring import publishers
 
 server = MCPServer(name="postbundle", version=__version__)
 
@@ -36,3 +37,23 @@ def plan(bundle: Path) -> core.Plan:
     """List every post a bundle (the absolute path of a folder with a post.yaml) would create, with
     its resolved metadata, mode and date, and the errors `validate` finds. Uploads nothing."""
     return core.plan(bundle, Ffprobe(), config_file())
+
+
+@server.tool()
+def post(bundle: Path, retry_unknown: bool = False) -> posting.Report:
+    """Create the posts of a bundle (the absolute path of a folder with a post.yaml) on the
+    creator's accounts, as `plan` lists them, and return each one's status, link and notes to pass
+    on. Uploads the assets, so it can take long. When not `valid`, `errors` say why and nothing was
+    posted. Run it again to retry failed posts; the ones already there are skipped. A post with
+    status `unknown` may be there already: set `retry_unknown` only after the creator looked and
+    said it is not."""
+    return posting.post(
+        bundle, Ffprobe(), config_file(), state_dir(), publishers(), retry_unknown=retry_unknown
+    )
+
+
+@server.tool()
+def status(bundle: Path) -> posting.Report:
+    """What became of each post of a bundle (the absolute path of a folder with a post.yaml): its
+    status, link, the reason it failed and notes to pass on. Reads the local journal only."""
+    return posting.status(bundle, config_file(), state_dir())

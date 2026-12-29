@@ -6,6 +6,19 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user's config, journal and keychain stay out of reach, also for commands we launch."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    class NoKeyring:
+        def __init__(self) -> None:
+            raise AssertionError("a test reached the real keychain")
+
+    monkeypatch.setattr("postbundle.keychain.Keyring", NoKeyring)
+
+
 @pytest.fixture
 def pyproject_version() -> str:
     pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())

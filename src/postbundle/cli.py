@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from postbundle import __version__, doctor
+from postbundle.config import config_file, state_dir
 
 if TYPE_CHECKING:
     from postbundle.manifest import Problem
+    from postbundle.posting import Report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,10 +22,20 @@ def main(argv: list[str] | None = None) -> int:
     for name, help in (
         ("validate", "check a bundle against each network's rules, without uploading"),
         ("plan", "list every post a bundle would create, without uploading"),
+        ("post", "create a bundle's posts; run it again to retry the ones that failed"),
+        ("status", "show what became of each post of a bundle"),
     ):
-        commands.add_parser(name, help=help).add_argument(
-            "bundle", type=Path, help="the bundle's folder"
-        )
+        command = commands.add_parser(name, help=help)
+        command.add_argument("bundle", type=Path, help="the bundle's folder")
+        if name == "post":
+            command.add_argument(
+                "--retry-unknown",
+                action="store_true",
+                help="send again a post that may be there already: look first that it is not",
+            )
+    auth = commands.add_parser("auth", help="connect an account, in the browser")
+    auth.add_argument("network", choices=["youtube"])
+    auth.add_argument("--account", required=True, help="its name in config.toml")
     commands.add_parser("mcp", help="run the MCP server over stdio")
     args = parser.parse_args(argv)
 
@@ -39,6 +51,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(check.passed for check in checks) else 1
     if args.command in ("validate", "plan"):
         return _check_bundle(args.command, args.bundle)
+    if args.command == "auth":
+        return _auth(f"{args.network}:{args.account}")
+    if args.command == "post":
+        from postbundle import posting, wiring
+        from postbundle.ffprobe import Ffprobe
+
+        return _print_report(
+            posting.post(
+                args.bundle,
+                Ffprobe(),
+                config_file(),
+                state_dir(),
+                wiring.publishers(),
+                retry_unknown=args.retry_unknown,
+            )
+        )
+    if args.command == "status":
+        from postbundle import posting
+
+        return _print_report(posting.status(args.bundle, config_file(), state_dir()))
     from postbundle.mcp_server import server  # only `mcp` pays for importing the SDK
 
     server.run("stdio")
@@ -48,7 +80,6 @@ def main(argv: list[str] | None = None) -> int:
 def _check_bundle(command: str, folder: Path) -> int:
     # Imported here so `version` and `doctor` start without pydantic.
     from postbundle import bundle
-    from postbundle.config import config_file
     from postbundle.ffprobe import Ffprobe
     from postbundle.manifest import Metadata
 
@@ -66,6 +97,34 @@ def _check_bundle(command: str, folder: Path) -> int:
             if value is not None:
                 _print(f"      {field}: {value}")
     return _print_errors(plan.errors)
+
+
+def _auth(account: str) -> int:
+    import webbrowser
+
+    from postbundle.ports import PublishError
+    from postbundle.wiring import youtube
+
+    def open_browser(url: str) -> None:
+        print(f"Log in with the browser. If it does not open, go to:\n{url}", flush=True)
+        webbrowser.open(url)
+
+    try:
+        channel = youtube().connect(account, open_browser)
+    except PublishError as error:
+        _print(f"error  {account}  {error}")
+        return 1
+    _print(f"{account} now posts to the channel {channel}")
+    return 0
+
+
+def _print_report(report: "Report") -> int:
+    for post in report.posts:
+        _print(f"{post.asset_path} -> {post.account}  {post.status}")
+        for line in filter(None, [post.url, post.error, *post.notes]):
+            _print(f"      {line}")
+    failed = any(post.status in ("failed", "unknown") for post in report.posts)
+    return _print_errors(report.errors) or int(failed)
 
 
 def _print_errors(errors: "list[Problem]") -> int:

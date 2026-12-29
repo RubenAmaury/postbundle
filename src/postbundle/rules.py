@@ -118,6 +118,13 @@ def check_text(network: Network, metadata: Metadata) -> Iterator[Broken]:
         # YouTube counts the separators, and quotes around a tag that has a space.
         tags = " ".join(f'"{tag}"' if " " in tag else tag for tag in metadata.tags or [])
         yield from _length("tags", tags, 500)
+        for field in ("made_for_kids", "paid_placement"):
+            if getattr(metadata, field) is None:
+                yield (
+                    f"{field}_undeclared",
+                    f"YouTube needs the creator's own answer: set {field} to true or false "
+                    "(once, under defaults, covers every post)",
+                )
         return
     yield from _length("description", description, 2200)
     if network == "instagram":

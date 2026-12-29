@@ -23,10 +23,22 @@ There is no language model inside postbundle: the calling coding agent decides, 
 
 A bundle is untrusted input. YAML is limited to what JSON can say (no tags, aliases or duplicate keys), an asset must resolve to a file inside the bundle folder after following symlinks, and `ffprobe` gets each file on stdin, with only container formats allowed, so neither a file's name nor its content can make it open anything else.
 
+## Post, status, journal
+
+`src/postbundle/posting.py` holds `post` and `status`. `post` asks every adapter whether it can create its posts before the first upload, so a bundle that cannot go out whole uploads nothing. It then creates them one by one; a failure is recorded with its reason and the rest go on. A lock on the journal keeps two runs from posting at once. `status` reads only the journal.
+
+A post's idempotency key is bundle ID + asset path + account. While an adapter works it saves a `checkpoint` in the post's row (its own data, such as an upload session), and the next run hands it back, so an upload continues instead of starting over. An adapter that cannot tell whether the network has the post raises `OutcomeUnknown`: the post becomes `unknown`, and it is sent again only when the creator says it is not there (`retry_unknown`).
+
+Transient errors get 5 tries with growing, random waits (`src/postbundle/retry.py`).
+
+## Logins and tokens
+
+`src/postbundle/oauth.py` is the browser half of a login: a listener on 127.0.0.1, `state` and PKCE. The YouTube adapter sends a token only to `googleapis.com` over HTTPS, checked on every request because an upload's address comes from an answer. No config, bundle or environment variable changes where tokens go: the tests pass the fake server's address to the adapter's constructor, and the end-to-end test replaces `wiring.youtube` in the launched process through a `sitecustomize` module (`tests/e2e/fake_wiring`).
+
 ## State
 
 - User config (accounts, the user's own app client IDs): `$XDG_CONFIG_HOME/postbundle/config.toml`, default `~/.config/postbundle/config.toml`.
-- Journal: SQLite under `~/.local/state/postbundle/`.
+- Journal: SQLite under `$XDG_STATE_HOME/postbundle/`, default `~/.local/state/postbundle/`, readable only by the user.
 - Tokens: only in the OS keychain, never in files.
 
 ## Testing
@@ -36,7 +48,7 @@ Tests sit at two seams: the core's public functions called with a bundle on disk
 | Layer | Here |
 | --- | --- |
 | Unit | pytest, `tests/unit` |
-| Smoke | the installed command runs `version`, `doctor`, and `validate` and `plan` on `examples/sample-bundle`; the built package holds nothing of the maintainers', `tests/smoke` |
+| Smoke | the installed command runs `version`, `doctor`, and `validate` and `plan` on `examples/sample-bundle`, and `status`; the built package holds nothing of the maintainers', `tests/smoke` |
 | End-to-end | a real MCP client launches the installed `postbundle mcp` over stdio, `tests/e2e` |
 | Load | dropped: postbundle is a local CLI with no service, so there is no endpoint to load |
 

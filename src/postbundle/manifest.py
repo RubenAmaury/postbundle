@@ -38,9 +38,11 @@ class Metadata(_Model):
     )
     tags: list[str] | None = Field(default=None, description="YouTube's keyword tags.")
     ai_generated: bool | None = Field(default=None, description="The network's AI-generated label.")
-    made_for_kids: bool | None = Field(default=None, description="YouTube: directed at children.")
+    made_for_kids: bool | None = Field(
+        default=None, description="Directed at children. YouTube needs true or false."
+    )
     paid_placement: bool | None = Field(
-        default=None, description="Contains paid product placement."
+        default=None, description="Contains paid product placement. YouTube needs true or false."
     )
     category: Annotated[int, Field(ge=1)] | None = Field(
         default=None, description="YouTube's category ID, for example 28 for Science & Technology."

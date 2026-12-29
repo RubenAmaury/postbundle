@@ -3,8 +3,11 @@ import stat
 from pathlib import Path
 
 import pytest
+from fake_youtube import REFRESH_TOKEN, FakeClock, FakeYouTube, MemoryTokens, youtube_at
 
 from postbundle.cli import main
+from postbundle.config import config_file
+from postbundle.youtube import YouTube
 
 
 def test_version_prints_the_package_version(
@@ -82,7 +85,7 @@ echo '{"streams": [{"codec_type": "video", "codec_name": "h264", "width": 1920, 
     (tmp_path / "post.yaml").write_text(
         "id: launch\nassets: {long: {path: long.mp4}}\n"
         f'posts: [{{asset: long, account: "youtube:es", title: "{title}", mode: scheduled, '
-        "publish_at: 2035-01-15T09:00:00-05:00}]"
+        "publish_at: 2035-01-15T09:00:00-05:00, made_for_kids: false, paid_placement: false}]"
     )
     return str(tmp_path)
 
@@ -114,3 +117,72 @@ def test_plan_prints_no_terminal_control_sequences(
 ) -> None:
     assert main(["plan", _bundle(tmp_path, monkeypatch, r"a\e[2Jb\nc")]) == 0
     assert "title: a?[2Jb\n      c\n" in capsys.readouterr().out
+
+
+def _connect(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube, tokens: MemoryTokens) -> None:
+    """Points the command at a fake YouTube, with `youtube:es` in the config."""
+    config_file().write_text('[accounts.youtube.es]\nclient_id = "client-id"\n')
+
+    def youtube() -> YouTube:
+        return youtube_at(fake.url, config_file(), tokens, FakeClock())
+
+    monkeypatch.setattr("postbundle.wiring.youtube", youtube)
+
+
+def test_auth_connects_an_account_and_post_and_status_print_its_posts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, "Launch")
+    (tmp_path / "long.mp4").write_bytes(b"video")
+    manifest = tmp_path / "post.yaml"
+    tokens = MemoryTokens()
+    with FakeYouTube() as fake:
+        _connect(monkeypatch, fake, tokens)
+        monkeypatch.setattr("webbrowser.open", fake.browser())
+
+        assert main(["doctor"]) == 1
+        out = capsys.readouterr().out
+        assert "fail  youtube:es login" in out
+        assert "run postbundle auth youtube --account es" in out
+
+        assert main(["auth", "youtube", "--account", "es"]) == 0
+        assert "youtube:es now posts to the channel Sample channel" in capsys.readouterr().out
+        assert tokens.tokens == {"youtube:es": REFRESH_TOKEN}
+
+        assert main(["doctor"]) == 0
+        assert "pass  youtube:es login" in capsys.readouterr().out
+
+        assert main(["post", bundle]) == 1
+        assert "error  long -> youtube:es  mode_unsupported" in capsys.readouterr().out
+        assert fake.uploads == []
+
+        scheduled = "mode: scheduled, publish_at: 2035-01-15T09:00:00-05:00"
+        manifest.write_text(manifest.read_text().replace(scheduled, "mode: draft"))
+        assert main(["post", bundle]) == 0
+        printed = capsys.readouterr().out
+        assert printed.startswith("long.mp4 -> youtube:es  draft\n")
+        assert "https://studio.youtube.com/video/video-0/edit" in printed
+        assert "ai_generated is not declared" in printed
+
+        assert main(["status", bundle]) == 0
+        assert capsys.readouterr().out == printed
+
+
+def test_auth_says_what_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _bundle(tmp_path, monkeypatch, "Launch")
+    with FakeYouTube() as fake:
+        _connect(monkeypatch, fake, MemoryTokens())
+        config_file().write_text("[accounts.youtube.es]")
+        assert main(["auth", "youtube", "--account", "es"]) == 1
+    assert "client_id" in capsys.readouterr().out
+
+
+def test_doctor_fails_a_broken_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _bundle(tmp_path, monkeypatch, "Launch")
+    config_file().write_text("not toml")
+    assert main(["doctor"]) == 1
+    assert "fail  config file" in capsys.readouterr().out
