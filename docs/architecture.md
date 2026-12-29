@@ -29,11 +29,13 @@ A bundle is untrusted input. YAML is limited to what JSON can say (no tags, alia
 
 A post's idempotency key is bundle ID + asset path + account. While an adapter works it saves a `checkpoint` in the post's row (its own data, such as an upload session), and the next run hands it back, so an upload continues instead of starting over. An adapter that cannot tell whether the network has the post raises `OutcomeUnknown`: the post becomes `unknown`, and it is sent again only when the creator says it is not there (`retry_unknown`).
 
+A TikTok draft is a video sent to the creator's inbox; the API takes no caption, label or date with it, so the post's `notes` hold them for the creator to paste. TikTok makes one draft per upload address: a chunk whose answer was lost goes again to the same address, and once the last chunk has left only the creator's word opens a new one. The adapter asks TikTok for the draft's state for up to five minutes, and a video still being processed then is `unknown` until the next `post` asks again.
+
 Transient errors get 5 tries with growing, random waits (`src/postbundle/retry.py`).
 
 ## Logins and tokens
 
-`src/postbundle/oauth.py` is the browser half of a login: a listener on 127.0.0.1, `state` and PKCE. The YouTube adapter sends a token only to `googleapis.com` over HTTPS, checked on every request because an upload's address comes from an answer. No config, bundle or environment variable changes where tokens go: the tests pass the fake server's address to the adapter's constructor, and the end-to-end test replaces `wiring.youtube` in the launched process through a `sitecustomize` module (`tests/e2e/fake_wiring`).
+`src/postbundle/oauth.py` is the browser half of a login: a listener on 127.0.0.1, `state` and PKCE. TikTok wants two things its own way: the PKCE challenge in hex, and a callback path. It also ends a refresh token when it gives the next one, so the new one goes to the keychain before the new access token is used. The YouTube adapter sends a token only to `googleapis.com` over HTTPS, checked on every request because an upload's address comes from an answer. The TikTok adapter sends tokens only to its fixed API address, and the video only to `tiktokapis.com` over HTTPS, without a token (`src/postbundle/http_client.py` has the check both use). No config, bundle or environment variable changes where tokens go: the tests pass the fake server's address to the adapter's constructor, and the end-to-end test replaces `wiring.youtube` and `wiring.tiktok` in the launched process through a `sitecustomize` module (`tests/e2e/fake_wiring`).
 
 ## State
 

@@ -7,7 +7,6 @@
 
 import hashlib
 import json
-import logging
 import os
 import re
 from collections.abc import Callable
@@ -17,6 +16,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import httpx2
 
 from postbundle.config import ConfigError, read_accounts
+from postbundle.http_client import Refused, is_the_networks, json_of, retry_after_seconds, send
 from postbundle.oauth import ask_permission
 from postbundle.ports import (
     Checkpoint,
@@ -41,19 +41,7 @@ SCOPE = "https://www.googleapis.com/auth/youtube"
 
 CHUNK_BYTES = 16 * 1024 * 1024  # YouTube wants a multiple of 256 KiB
 MEDIA_TYPE = "video/*"
-TRANSIENT_STATUSES = (429, 500, 502, 503, 504)
 TRANSIENT_REASONS = ("rateLimitExceeded", "userRateLimitExceeded")
-
-# At INFO it logs every URL, and an upload session's URL is as good as a key to it.
-logging.getLogger("httpx2").setLevel(logging.WARNING)
-
-
-class _Refused(PublishError):
-    """The network answered no. Trying the same again would not help."""
-
-    def __init__(self, message: str, status: int, reason: str) -> None:
-        super().__init__(message)
-        self.status, self.reason = status, reason
 
 
 class YouTube:
@@ -162,7 +150,7 @@ class YouTube:
             params = {"part": "id", "playlistId": playlist, "videoId": video_id}
             if self.call(account, "GET", url, params=params).json().get("items"):
                 return
-        except _Refused as error:
+        except Refused as error:
             if error.reason != "videoNotFound":
                 raise
         resource = {"kind": "youtube#video", "videoId": video_id}
@@ -170,9 +158,9 @@ class YouTube:
         self.call(account, "POST", url, params={"part": "snippet"}, json=body)
 
     def call(self, account: str, method: str, url: str, **options: Any) -> httpx2.Response:
-        """One request as the account. Raises TransientError or _Refused on an error answer."""
+        """One request as the account. Raises TransientError or Refused on an error answer."""
         full_url = self._api_url + url if url.startswith("/") else url
-        if not self._takes_tokens(full_url):
+        if not is_the_networks(full_url, self._api_url, ".googleapis.com"):
             raise PublishError("YouTube pointed the upload at an address that is not Google's")
         headers = {"Authorization": f"Bearer {self._access_token(account)}"}
         response = self._send(
@@ -185,39 +173,13 @@ class YouTube:
             self._access_tokens.pop(account, None)  # it expired: the next try gets a new one
             raise TransientError(f"YouTube refused the login: {message}")
         if reason in TRANSIENT_REASONS:
-            raise TransientError(f"YouTube: {message}", _retry_after_seconds(response))
+            raise TransientError(f"YouTube: {message}", retry_after_seconds(response))
         if reason == "quotaExceeded":
             message += " (your Google Cloud project's daily quota, back at midnight Pacific Time)"
-        raise _Refused(f"YouTube: {message}", response.status_code, reason)
-
-    def _takes_tokens(self, url: str) -> bool:
-        """An upload's address comes from an answer, so it is checked before a token goes there."""
-        try:
-            target, api = httpx2.URL(url), httpx2.URL(self._api_url)
-        except httpx2.InvalidURL:
-            return False
-        if (target.scheme, target.netloc) == (api.scheme, api.netloc):
-            return True
-        google = ".googleapis.com"
-        return (
-            api.host.endswith(google)
-            and target.scheme == "https"
-            and target.port is None
-            and target.host.endswith(google)
-        )
+        raise Refused(f"YouTube: {message}", response.status_code, reason)
 
     def _send(self, method: str, url: str, **options: Any) -> httpx2.Response:
-        try:
-            response = self._http.request(method, url, **options)
-        except httpx2.HTTPError as error:
-            host = httpx2.URL(url).host
-            raise TransientError(f"no answer from {host} ({type(error).__name__})") from error
-        if response.status_code in TRANSIENT_STATUSES:
-            raise TransientError(
-                f"{response.url.host} answered {response.status_code}",
-                _retry_after_seconds(response),
-            )
-        return response
+        return send(self._http, method, url, **options)
 
     def _client(self, account: str) -> dict[str, str]:
         """The creator's own Google app, from the config."""
@@ -247,7 +209,7 @@ class YouTube:
                 tokens = self._token_request(
                     client | {"grant_type": "refresh_token", "refresh_token": refresh_token}
                 )
-            except _Refused as error:
+            except Refused as error:
                 if error.reason != "invalid_grant":
                     raise
                 raise PublishError(f"the login of {account} expired: {login}") from error
@@ -258,8 +220,8 @@ class YouTube:
         response = self._send("POST", self._token_url, data=form)
         if response.is_error:
             message, reason = _error_of(response)
-            raise _Refused(f"Google refused the login: {message}", response.status_code, reason)
-        tokens = _json(response)
+            raise Refused(f"Google refused the login: {message}", response.status_code, reason)
+        tokens = json_of(response)
         if not isinstance(tokens.get("access_token"), str):
             raise PublishError("Google's login answer has no access token")
         return tokens
@@ -306,7 +268,7 @@ class _Upload:
             try:
                 if video_id := retrying(clock, self._ask):
                     return video_id
-            except _Refused as error:
+            except Refused as error:
                 if error.status not in (404, 410):
                     raise
                 if self.progress.get("all_sent") and not retry_unknown:
@@ -353,7 +315,7 @@ class _Upload:
             self._mark(all_sent=True)
         try:
             response = self._put(chunk, f"bytes {start}-{end - 1}/{self._size_bytes}")
-        except _Refused:
+        except Refused:
             self._mark(all_sent=False)
             raise
         video_id = self._received(response)
@@ -377,13 +339,13 @@ class _Upload:
             if offset >= self._size_bytes:
                 raise TransientError(
                     "YouTube has the whole file and has not finished with it",
-                    _retry_after_seconds(response),
+                    retry_after_seconds(response),
                 )
             self._offset = offset
             if self.progress.get("all_sent"):
                 self._mark(all_sent=False)
             return None
-        video_id = _json(response).get("id")
+        video_id = json_of(response).get("id")
         if not isinstance(video_id, str) or not re.fullmatch(r"[\w-]+", video_id, re.ASCII):
             raise PublishError("YouTube's answer to the upload has no video ID")
         return video_id
@@ -417,17 +379,9 @@ def _video_resource(post: "PlannedPost") -> dict[str, dict[str, Any]]:
     }
 
 
-def _json(response: httpx2.Response) -> dict[str, Any]:
-    try:
-        data = response.json()
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _error_of(response: httpx2.Response) -> tuple[str, str]:
     """The message and reason of an error answer, from the API or from the token endpoint."""
-    data = _json(response)
+    data = json_of(response)
     error = data.get("error")
     if isinstance(error, str):  # the token endpoint: error is the reason
         return f"{error}: {data.get('error_description', '')}"[:500], error
@@ -436,8 +390,3 @@ def _error_of(response: httpx2.Response) -> tuple[str, str]:
     details = error.get("errors") or [{}]
     reason = str(details[0].get("reason", ""))
     return f"{error.get('message', '')} ({reason or response.status_code})"[:500], reason
-
-
-def _retry_after_seconds(response: httpx2.Response) -> float:
-    value = response.headers.get("Retry-After", "")
-    return float(value) if re.fullmatch(r"\d{1,6}", value) else 0

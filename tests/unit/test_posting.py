@@ -6,15 +6,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fake_youtube import (
-    REFRESH_TOKEN,
-    FakeClock,
-    FakeYouTube,
-    MemoryTokens,
-    error,
-    without_token,
-    youtube_at,
-)
+from fake_server import FakeClock, MemoryTokens
+from fake_youtube import REFRESH_TOKEN, FakeYouTube, error, without_token, youtube_at
 
 from postbundle.journal import PostStatus
 from postbundle.manifest import Network

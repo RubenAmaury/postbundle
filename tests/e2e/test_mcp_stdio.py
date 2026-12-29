@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from fake_tiktok import FakeTikTok, publish_id
 from fake_youtube import FakeYouTube
 from mcp import Client, StdioServerParameters
 
@@ -39,26 +40,31 @@ async def test_an_mcp_client_validates_and_plans_the_sample_bundle(
     ]
 
 
-async def test_an_mcp_client_posts_a_draft_and_reads_its_status(
+async def test_an_mcp_client_posts_drafts_and_reads_their_status(
     postbundle_bin: str, sample_bundle: Path, sample_config_home: Path, tmp_path: Path
 ) -> None:
     config = sample_config_home / "postbundle" / "config.toml"
-    config.write_text('[accounts.youtube.es]\nclient_id = "client-id"\n')
+    config.write_text(
+        '[accounts.youtube.es]\nclient_id = "client-id"\n'
+        '[accounts.tiktok.brand]\nclient_key = "client-key"\nclient_secret = "client-secret"\n'
+    )
     video = (sample_bundle / "long.mp4").read_bytes()
     (tmp_path / "long.mp4").write_bytes(video)
     (tmp_path / "post.yaml").write_text(
         "id: release\nassets: {long: {path: long.mp4}}\n"
         'posts: [{asset: long, account: "youtube:es", title: Launch, ai_generated: true, '
-        "made_for_kids: false, paid_placement: false}]"
+        "made_for_kids: false, paid_placement: false}, "
+        '{asset: long, account: "tiktok:brand", description: "New #launch", ai_generated: false}]'
     )
     here = Path(__file__).parent
-    with FakeYouTube() as fake:
+    with FakeYouTube() as fake, FakeTikTok() as fake_tiktok:
         env = {
             "XDG_CONFIG_HOME": str(sample_config_home),
             "XDG_STATE_HOME": str(tmp_path / "state"),
             "PATH": os.environ["PATH"],
             "PYTHONPATH": f"{here / 'fake_wiring'}:{here.parent}",
             "FAKE_YOUTUBE_URL": fake.url,
+            "FAKE_TIKTOK_URL": fake_tiktok.url,
         }
         params = StdioServerParameters(command=postbundle_bin, args=["mcp"], env=env)
         async with Client(params) as client:
@@ -81,10 +87,24 @@ async def test_an_mcp_client_posts_a_draft_and_reads_its_status(
                 "url": "https://studio.youtube.com/video/video-0/edit",
                 "error": None,
                 "notes": [],
-            }
+            },
+            {
+                "asset_path": "long.mp4",
+                "account": "tiktok:brand",
+                "status": "draft",
+                "network_id": publish_id(0),
+                "url": None,
+                "error": None,
+                "notes": [
+                    "It is in your TikTok inbox: open its notification in the TikTok app to "
+                    "finish it",
+                    "Caption to paste:\nNew #launch",
+                ],
+            },
         ],
     }
     assert results["status"] == results["post"]
     [upload] = fake.uploads
     assert upload.data == video
+    assert fake_tiktok.uploads[0].data == video
     assert upload.resource["status"]["privacyStatus"] == "private"

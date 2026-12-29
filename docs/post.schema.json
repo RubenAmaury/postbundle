@@ -72,7 +72,7 @@
             }
           ],
           "default": null,
-          "description": "YouTube's keyword tags.",
+          "description": "YouTube's keyword tags; on TikTok, hashtags to paste.",
           "title": "Tags"
         },
         "ai_generated": {
@@ -225,7 +225,7 @@
             }
           ],
           "default": null,
-          "description": "YouTube's keyword tags.",
+          "description": "YouTube's keyword tags; on TikTok, hashtags to paste.",
           "title": "Tags"
         },
         "ai_generated": {

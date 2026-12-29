@@ -2,6 +2,9 @@
 # To post to YouTube, add your own Google app to each account (docs/youtube-setup.md):
 # client_id = "your client ID"
 # client_secret = "your client secret"
+# To send drafts to TikTok, add your own TikTok app to each account (docs/tiktok-setup.md):
+# client_key = "your client key"
+# client_secret = "your client secret"
 [accounts.youtube.es]
 [accounts.youtube.en]
 [accounts.instagram.brand]

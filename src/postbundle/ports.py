@@ -33,7 +33,7 @@ class Created:
     """A post as it is on the network. `notes` are what the creator still has to know or do."""
 
     network_id: str
-    url: str
+    url: str | None
     notes: list[str]
 
 

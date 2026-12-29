@@ -7,17 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_youtube import (
-    MIB,
-    REFRESH_TOKEN,
-    FakeClock,
-    FakeYouTube,
-    Fault,
-    MemoryTokens,
-    error,
-    without_token,
-    youtube_at,
-)
+from fake_server import FakeClock, Fault, MemoryTokens
+from fake_youtube import MIB, REFRESH_TOKEN, FakeYouTube, error, without_token, youtube_at
 
 from postbundle import youtube
 from postbundle.bundle import PlannedPost

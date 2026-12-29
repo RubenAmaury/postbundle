@@ -3,7 +3,9 @@ import stat
 from pathlib import Path
 
 import pytest
-from fake_youtube import REFRESH_TOKEN, FakeClock, FakeYouTube, MemoryTokens, youtube_at
+from fake_server import FakeClock, MemoryTokens
+from fake_tiktok import FakeTikTok, tiktok_at, without_secrets
+from fake_youtube import REFRESH_TOKEN, FakeYouTube, youtube_at
 
 from postbundle.cli import main
 from postbundle.config import config_file
@@ -127,6 +129,7 @@ def _connect(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube, tokens: MemoryT
         return youtube_at(fake.url, config_file(), tokens, FakeClock())
 
     monkeypatch.setattr("postbundle.wiring.youtube", youtube)
+    monkeypatch.setattr("postbundle.wiring.tiktok", lambda: None)
 
 
 def test_auth_connects_an_account_and_post_and_status_print_its_posts(
@@ -146,7 +149,7 @@ def test_auth_connects_an_account_and_post_and_status_print_its_posts(
         assert "run postbundle auth youtube --account es" in out
 
         assert main(["auth", "youtube", "--account", "es"]) == 0
-        assert "youtube:es now posts to the channel Sample channel" in capsys.readouterr().out
+        assert "youtube:es now posts to Sample channel" in capsys.readouterr().out
         assert tokens.tokens == {"youtube:es": REFRESH_TOKEN}
 
         assert main(["doctor"]) == 0
@@ -186,3 +189,44 @@ def test_doctor_fails_a_broken_config(
     config_file().write_text("not toml")
     assert main(["doctor"]) == 1
     assert "fail  config file" in capsys.readouterr().out
+
+
+def test_a_tiktok_draft_goes_to_the_inbox_and_status_shows_what_to_paste(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, "Launch")
+    (tmp_path / "long.mp4").write_bytes(b"video")
+    (tmp_path / "post.yaml").write_text(
+        "id: launch\nassets: {long: {path: long.mp4}}\n"
+        'posts: [{asset: long, account: "tiktok:brand", ai_generated: true, '
+        'description: "First line #launch\\nsecond line"}]'
+    )
+    config_file().write_text(
+        '[accounts.tiktok.brand]\nclient_key = "client-key"\nclient_secret = "client-secret"\n'
+    )
+    tokens = MemoryTokens()
+    with FakeTikTok() as fake:
+        monkeypatch.setattr(
+            "postbundle.wiring.tiktok",
+            lambda: tiktok_at(fake.url, config_file(), tokens, FakeClock()),
+        )
+        monkeypatch.setattr("postbundle.wiring.youtube", lambda: None)
+        monkeypatch.setattr("webbrowser.open", fake.browser())
+
+        assert main(["auth", "tiktok", "--account", "brand"]) == 0
+        assert "tiktok:brand now posts to Sample creator" in capsys.readouterr().out
+        assert main(["doctor"]) == 0
+        assert "pass  tiktok:brand login" in capsys.readouterr().out
+
+        assert main(["post", bundle]) == 0
+        printed = capsys.readouterr().out
+        assert printed.startswith("long.mp4 -> tiktok:brand  draft\n")
+        assert "      Caption to paste:\n      First line #launch\n      second line\n" in printed
+        assert "AI-generated content" in printed
+
+        assert main(["status", bundle]) == 0
+        assert capsys.readouterr().out == printed
+        assert main(["post", bundle]) == 0
+        assert len(fake.uploads) == 1
+        journal = (tmp_path / "state" / "postbundle" / "journal.db").read_bytes()
+        assert without_secrets(printed + journal.decode(errors="replace"))

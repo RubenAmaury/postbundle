@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
                 help="send again a post that may be there already: look first that it is not",
             )
     auth = commands.add_parser("auth", help="connect an account, in the browser")
-    auth.add_argument("network", choices=["youtube"])
+    auth.add_argument("network", choices=["youtube", "tiktok"])
     auth.add_argument("--account", required=True, help="its name in config.toml")
     commands.add_parser("mcp", help="run the MCP server over stdio")
     args = parser.parse_args(argv)
@@ -102,19 +102,20 @@ def _check_bundle(command: str, folder: Path) -> int:
 def _auth(account: str) -> int:
     import webbrowser
 
+    from postbundle import wiring
     from postbundle.ports import PublishError
-    from postbundle.wiring import youtube
 
     def open_browser(url: str) -> None:
         print(f"Log in with the browser. If it does not open, go to:\n{url}", flush=True)
         webbrowser.open(url)
 
     try:
-        channel = youtube().connect(account, open_browser)
+        adapter = wiring.tiktok() if account.startswith("tiktok:") else wiring.youtube()
+        name = adapter.connect(account, open_browser)
     except PublishError as error:
         _print(f"error  {account}  {error}")
         return 1
-    _print(f"{account} now posts to the channel {channel}")
+    _print(f"{account} now posts to {name}")
     return 0
 
 

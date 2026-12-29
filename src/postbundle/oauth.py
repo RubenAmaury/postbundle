@@ -38,7 +38,11 @@ def ask_permission(
     params: dict[str, str],
     open_browser: Callable[[str], object],
     timeout_seconds: float = TIMEOUT_SECONDS,
+    *,
+    callback_path: str = "",
+    hex_challenge: bool = False,
 ) -> Grant:
+    """`callback_path`, and `hex_challenge` instead of base64url, are for a network that asks."""
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     answers: queue.Queue[dict[str, list[str]]] = queue.Queue()
 
@@ -51,7 +55,7 @@ def ask_permission(
             sent_state = answer.get("state", [""])[0]
             # Any page can call this port, so an answer without our state is ignored.
             ours = (
-                url.path == "/"
+                url.path == (callback_path or "/")
                 and secrets.compare_digest(sent_state.encode(), state.encode())
                 and ("code" in answer or "error" in answer)
             )
@@ -68,13 +72,14 @@ def ask_permission(
             """The default prints the request line, which holds the code."""
 
     with _Listener(("127.0.0.1", 0), Handler) as listener:
-        redirect_uri = f"http://127.0.0.1:{listener.server_address[1]}"
-        digest = hashlib.sha256(verifier.encode()).digest()
+        redirect_uri = f"http://127.0.0.1:{listener.server_address[1]}{callback_path}"
+        digest = hashlib.sha256(verifier.encode())
+        base64_challenge = base64.urlsafe_b64encode(digest.digest()).rstrip(b"=").decode()
         query = params | {
             "response_type": "code",
             "redirect_uri": redirect_uri,
             "state": state,
-            "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
+            "code_challenge": digest.hexdigest() if hex_challenge else base64_challenge,
             "code_challenge_method": "S256",
         }
         threading.Thread(target=listener.serve_forever, daemon=True).start()

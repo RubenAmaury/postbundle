@@ -27,7 +27,7 @@ postbundle validate examples/sample-bundle
 postbundle plan examples/sample-bundle
 ```
 
-`postbundle doctor` checks your setup; it reports the made-up YouTube accounts as not connected.
+`postbundle doctor` checks your setup; it reports the made-up YouTube and TikTok accounts as not connected.
 
 For your own content, copy the sample folder, put your files in it, edit its `post.yaml`, and name your accounts in `~/.config/postbundle/config.toml`.
 
@@ -43,6 +43,14 @@ postbundle status path/to/bundle
 Each video goes up as a private draft with its metadata, and both commands print its YouTube Studio link. So far `post` makes only YouTube drafts: a bundle that also has a scheduled or public YouTube post, or a post for another network, is refused before anything is uploaded.
 
 Run `post` again when a post failed or was cut short: it continues that upload and skips the posts already there. A post is `unknown` when the connection was lost at the very end and YouTube cannot say whether it has the video. Look in Studio, and only if it is not there run `postbundle post --retry-unknown path/to/bundle`.
+
+## Send drafts to TikTok
+
+**Not confirmed yet:** nobody has checked that a TikTok sandbox app, or one TikTok has not audited, delivers these drafts. TikTok's upload guide asks for an app approved for uploads, and its sandbox page does not say whether drafts work there.
+
+[Set up your TikTok app and log in](https://github.com/RubenAmaury/postbundle/blob/main/docs/tiktok-setup.md) once per account. Then `postbundle post` sends each TikTok video to that account's inbox in the TikTok app, where you finish and post it. TikTok takes only the video, so `postbundle status` shows the caption and hashtags to paste, and reminds you of the AI label.
+
+A TikTok post is `unknown` when postbundle cannot tell whether the draft arrived. Run `post` again to ask TikTok; use `--retry-unknown` only if the draft is not in your inbox.
 
 ## Use it from a coding agent
 
@@ -81,10 +89,10 @@ args = ["postbundle", "mcp"]
 ## Commands
 
 - `postbundle version`: the installed version.
-- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube account is connected, with a fix for each failing check.
+- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube and TikTok account is connected, with a fix for each failing check.
 - `postbundle validate <bundle>`: checks every asset and text against the rules of each network it goes to. Uploads nothing.
 - `postbundle plan <bundle>`: lists every post the bundle would create, with its final metadata, mode and date. Uploads nothing.
-- `postbundle auth youtube --account <name>`: connects a YouTube account in the browser.
+- `postbundle auth youtube --account <name>`, `postbundle auth tiktok --account <name>`: connects an account in the browser.
 - `postbundle post <bundle>`: creates the bundle's posts, or none if any of them cannot be created.
 - `postbundle status <bundle>`: shows what became of each post, with its link and what is left for you to do.
 - `postbundle mcp`: the MCP server over stdio, for Claude Code, Claude Desktop, Codex or any MCP client.
@@ -96,7 +104,7 @@ args = ["postbundle", "mcp"]
 A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle](https://github.com/RubenAmaury/postbundle/blob/main/examples/sample-bundle/post.yaml) is a full one, and [docs/post.schema.json](https://github.com/RubenAmaury/postbundle/blob/main/docs/post.schema.json) describes every field (editors with a YAML language server complete and check it from the comment on the sample's first line).
 
 - **Accounts** are `network:name`, listed in `~/.config/postbundle/config.toml` as `[accounts.<network>.<name>]` tables ([example](https://github.com/RubenAmaury/postbundle/blob/main/examples/config.toml)).
-- **Metadata** comes from `defaults`, then `networks`, then `accounts`, then the post itself; the last one that sets a field wins, and `null` clears it. `description` is the caption on Instagram and TikTok.
+- **Metadata** comes from `defaults`, then `networks`, then `accounts`, then the post itself; the last one that sets a field wins, and `null` clears it. `description` is the caption on Instagram and TikTok, hashtags included. `tags` are YouTube's; TikTok drafts list them as hashtags to paste.
 - **Variables** are names you choose under `variables` at any of those levels, written `{{name}}` in a title, description or tag. Quote a text that starts with one.
 - **Mode** is set on each post: `draft` (the default), `scheduled` (needs `publish_at`, with its timezone) or `public`. TikTok takes only drafts.
 - **Labels:** YouTube needs `made_for_kids` and `paid_placement`, so a YouTube post without them is an error; one line in `defaults` covers every post. An `ai_generated` you leave out is not declared, and `post` reminds you.

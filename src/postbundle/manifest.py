@@ -36,7 +36,9 @@ class Metadata(_Model):
     description: str | None = Field(
         default=None, description="YouTube's description; the caption on Instagram and TikTok."
     )
-    tags: list[str] | None = Field(default=None, description="YouTube's keyword tags.")
+    tags: list[str] | None = Field(
+        default=None, description="YouTube's keyword tags; on TikTok, hashtags to paste."
+    )
     ai_generated: bool | None = Field(default=None, description="The network's AI-generated label.")
     made_for_kids: bool | None = Field(
         default=None, description="Directed at children. YouTube needs true or false."

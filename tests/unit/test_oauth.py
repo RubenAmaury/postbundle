@@ -1,5 +1,6 @@
 """The loopback listener of a login."""
 
+import hashlib
 import socket
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -47,3 +48,24 @@ def test_a_refused_login_and_an_unfinished_one_say_so() -> None:
         )
     with pytest.raises(PublishError, match="nobody finished"):
         ask_permission("https://example.com/auth", {}, lambda url: None, timeout_seconds=0.05)
+
+
+def test_a_network_can_want_a_hex_challenge_and_a_callback_path() -> None:
+    """TikTok's two differences from RFC 7636 and from Google."""
+    asked: dict[str, str] = {}
+
+    def browser(url: str) -> None:
+        asked.update({key: values[0] for key, values in parse_qs(urlsplit(url).query).items()})
+        with pytest.raises(HTTPError), urlopen(asked["redirect_uri"].replace("/callback/", "/")):
+            pass
+        with urlopen(
+            f"{asked['redirect_uri']}?{urlencode({'state': asked['state'], 'code': 'c'})}"
+        ):
+            pass
+
+    grant = ask_permission(
+        "https://example.com/auth", {}, browser, callback_path="/callback/", hex_challenge=True
+    )
+    assert grant.redirect_uri == asked["redirect_uri"]
+    assert urlsplit(grant.redirect_uri).path == "/callback/"
+    assert asked["code_challenge"] == hashlib.sha256(grant.code_verifier.encode()).hexdigest()
