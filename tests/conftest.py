@@ -11,12 +11,18 @@ def _never_touch_the_real_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     """The user's config, journal and keychain stay out of reach, also for commands we launch."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # its LaunchAgents too
 
     class NoKeyring:
         def __init__(self) -> None:
             raise AssertionError("a test reached the real keychain")
 
     monkeypatch.setattr("postbundle.keychain.Keyring", NoKeyring)
+
+    def no_launchctl(*_: str) -> None:
+        raise AssertionError("a test reached the real launchd")
+
+    monkeypatch.setattr("postbundle.wiring.launchctl", no_launchctl)
 
 
 @pytest.fixture

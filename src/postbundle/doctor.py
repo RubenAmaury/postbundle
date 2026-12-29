@@ -4,6 +4,7 @@ import os
 import shutil
 from dataclasses import dataclass
 
+from postbundle import launchd
 from postbundle.config import ConfigError, config_dir, config_file, read_accounts
 
 
@@ -11,7 +12,7 @@ from postbundle.config import ConfigError, config_dir, config_file, read_account
 class Check:
     name: str
     passed: bool
-    hint: str = ""
+    hint: str = ""  # the fix; on a check that passed, what else to know
 
 
 def run_checks() -> list[Check]:
@@ -27,7 +28,24 @@ def run_checks() -> list[Check]:
             else f"make it readable: chmod u+rx {directory}",
         ),
         *_check_accounts(),
+        _check_scheduler(),
     ]
+
+
+def _check_scheduler() -> Check:
+    if not launchd.agent_file().exists():
+        return Check(
+            "scheduler",
+            True,
+            "not installed; it is what sends dated Instagram posts: postbundle schedule install",
+        )
+    from postbundle.wiring import launchctl  # not paid for without an agent
+
+    if problem := launchd.problem(launchctl):
+        return Check("scheduler", False, f"{problem}: run postbundle schedule install")
+    last_run = launchd.last_run()
+    when = f"it last ran at {last_run:%Y-%m-%d %H:%M}" if last_run else "it has not run yet"
+    return Check("scheduler", True, f"installed; {when}")
 
 
 def _check_accounts() -> list[Check]:

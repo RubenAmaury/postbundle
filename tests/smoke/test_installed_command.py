@@ -41,6 +41,11 @@ def test_status_reads_an_empty_journal(
     assert "long.mp4 -> youtube:es  not_posted" in result.stdout
 
 
+def test_run_due_has_nothing_to_do_in_an_empty_journal(postbundle_bin: str) -> None:
+    result = subprocess.run([postbundle_bin, "run-due"], capture_output=True, text=True)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "nothing is due\n", "")
+
+
 def test_validate_refuses_a_playlist_disguised_as_a_video(
     postbundle_bin: str, tmp_path: Path, sample_config_home: Path
 ) -> None:

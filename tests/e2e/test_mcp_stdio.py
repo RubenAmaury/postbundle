@@ -76,6 +76,8 @@ async def test_an_mcp_client_posts_drafts_reads_their_status_and_publishes(
                 name: (await client.call_tool(name, {"bundle": str(tmp_path)})).structured_content
                 for name in ("validate", "plan", "post", "status")
             }
+            due = (await client.call_tool("run_due")).structured_content
+            assert due == {"valid": True, "errors": [], "posts": []}
             assert graph.requests == []
             name = "release/long.mp4@instagram:brand"
             sent = (await client.call_tool("publish", {"post": name})).structured_content
@@ -97,6 +99,7 @@ async def test_an_mcp_client_posts_drafts_reads_their_status_and_publishes(
                 "network_id": "video-0",
                 "url": "https://studio.youtube.com/video/video-0/edit",
                 "publish_at": None,
+                "missed": False,
                 "error": None,
                 "notes": [],
             },
@@ -107,6 +110,7 @@ async def test_an_mcp_client_posts_drafts_reads_their_status_and_publishes(
                 "network_id": publish_id(0),
                 "url": None,
                 "publish_at": None,
+                "missed": False,
                 "error": None,
                 "notes": [
                     "It is in your TikTok inbox: open its notification in the TikTok app to "

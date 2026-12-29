@@ -61,9 +61,26 @@ postbundle post path/to/bundle
 postbundle publish launch/short.mp4@instagram:brand  # <bundle ID>/<asset path>@<account>
 ```
 
-`publish` sends what `post` held. When you changed the post or its file since, it sends nothing: run `post` again to hold the new version. A scheduled post is held with its date, and for now you publish it yourself too. A post with `mode: public` goes public with `post`.
+`publish` sends what `post` held. When you changed the post or its file since, it sends nothing: run `post` again to hold the new version. A post with `mode: public` goes public with `post`.
 
 A post is `unknown` when the connection was lost while publishing and Instagram cannot say whether it is out. Run the same command again to ask it once more. Look at the profile, and only if the post is not there add `--retry-unknown`.
+
+### Dates
+
+A scheduled Instagram post is held with its date, and your Mac sends it. Install the scheduler once:
+
+```sh
+postbundle schedule install    # and to stop it: postbundle schedule uninstall
+postbundle doctor              # says whether it is installed and when it last ran
+```
+
+macOS then runs `postbundle run-due` every 5 minutes, which publishes each held post whose date has passed.
+
+- **The Mac has to be on, awake and logged in.** A post that is more than an hour late is never sent by itself: `status` marks it `MISSED`. Send it with `publish`, or change its `publish_at` and run `post` again.
+- **Install the command** with `uv tool install`; `schedule install` refuses to run from `uvx`, whose cache can vanish. When you change `XDG_CONFIG_HOME` or `XDG_STATE_HOME`, run `schedule install` again.
+- **Do not edit a post after `post` held it** without running `post` again: a changed one is not sent, and `status` says so.
+- **macOS may ask for permission once**, the first time it runs in the background: to read the login in the keychain (choose **Always Allow**), and to read files when the bundle is in Desktop, Documents, Downloads, iCloud Drive or on another disk. The post waits for your answer, so keep bundles in another folder, and be at your Mac for the first date.
+- Its log is `~/.local/state/postbundle/run-due.log`, which only you can read. It holds no logins.
 
 ## Use it from a coding agent
 
@@ -102,16 +119,18 @@ args = ["postbundle", "mcp"]
 ## Commands
 
 - `postbundle version`: the installed version.
-- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube, Instagram and TikTok account is connected, with a fix for each failing check.
+- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube, Instagram and TikTok account is connected, with a fix for each failing check. It also says whether the scheduler is installed and when it last ran.
 - `postbundle validate <bundle>`: checks every asset and text against the rules of each network it goes to. Uploads nothing.
 - `postbundle plan <bundle>`: lists every post the bundle would create, with its final metadata, mode and date. Uploads nothing.
 - `postbundle auth <network> --account <name>`: connects an account in the browser; the network is `youtube`, `instagram` or `tiktok`.
 - `postbundle post <bundle>`: creates the bundle's posts, or none if any of them cannot be created. Instagram drafts are held on your Mac.
 - `postbundle publish <post>`: makes one held post public.
 - `postbundle status <bundle>`: shows what became of each post, with its link and what is left for you to do.
+- `postbundle run-due`: publishes every held post, of any bundle, whose date passed in the last hour.
+- `postbundle schedule install` and `postbundle schedule uninstall`: have macOS run `run-due` every 5 minutes, or stop it.
 - `postbundle mcp`: the MCP server over stdio, for Claude Code, Claude Desktop, Codex or any MCP client.
 
-`validate`, `plan`, `post`, `publish` and `status` are MCP tools too, with structured results.
+`validate`, `plan`, `post`, `publish`, `status` and `run_due` are MCP tools too, with structured results.
 
 ## Bundles
 

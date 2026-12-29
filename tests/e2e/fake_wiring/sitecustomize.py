@@ -33,6 +33,11 @@ def _instagram() -> Instagram:
     return instagram_at(os.environ["FAKE_INSTAGRAM_URL"], config_file(), tokens, FakeClock())
 
 
+def _no_launchctl(*_: str) -> tuple[int, str]:
+    raise AssertionError("a test reached the real launchd")
+
+
+wiring.launchctl = _no_launchctl
 wiring.youtube = _youtube
 wiring.instagram = _instagram
 wiring.tiktok = _tiktok

@@ -47,10 +47,12 @@ class Studio:
         publishers: dict[Network, Publisher] = {
             "youtube": youtube_at(self.fake.url, self.config, self.tokens, FakeClock())
         }
-        return post(self.bundle, Probe(), self.config, self.state, publishers, retry_unknown)
+        return post(
+            self.bundle, Probe(), self.config, self.state, publishers, FakeClock(), retry_unknown
+        )
 
     def status(self) -> Report:
-        return status(self.bundle, self.config, self.state)
+        return status(self.bundle, self.config, self.state, FakeClock())
 
 
 @pytest.fixture

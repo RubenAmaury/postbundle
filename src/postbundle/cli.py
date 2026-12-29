@@ -6,12 +6,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from postbundle import __version__, doctor
+from postbundle import __version__, doctor, launchd
 from postbundle.config import config_file, state_dir
 
 if TYPE_CHECKING:
     from postbundle.manifest import Problem
-    from postbundle.posting import Report
+    from postbundle.posting import DueReport, Report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,6 +40,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="send again a post that may be public already: look first that it is not",
     )
+    run_due = commands.add_parser(
+        "run-due", help="make public every held post whose date has passed, of any bundle"
+    )
+    run_due.add_argument("--from-launchd", action="store_true", help=argparse.SUPPRESS)
+    schedule = commands.add_parser(
+        "schedule", help="have macOS run `run-due` every few minutes, or stop it"
+    )
+    schedule.add_argument("action", choices=["install", "uninstall"])
     auth = commands.add_parser("auth", help="connect an account, in the browser")
     auth.add_argument("network", choices=["youtube", "instagram", "tiktok"])
     auth.add_argument("--account", required=True, help="its name in config.toml")
@@ -53,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         checks = doctor.run_checks()
         for check in checks:
             print(f"{'pass' if check.passed else 'fail'}  {check.name}")
-            if not check.passed:
+            if check.hint:
                 print(f"      {check.hint}")
         return 0 if all(check.passed for check in checks) else 1
     if args.command in ("validate", "plan"):
@@ -71,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
                 config_file(),
                 state_dir(),
                 wiring.publishers(),
+                wiring.SystemClock(),
                 retry_unknown=args.retry_unknown,
             )
         )
@@ -83,13 +92,20 @@ def main(argv: list[str] | None = None) -> int:
                 config_file(),
                 state_dir(),
                 wiring.publishers(),
+                wiring.SystemClock(),
                 retry_unknown=args.retry_unknown,
             )
         )
     if args.command == "status":
-        from postbundle import posting
+        from postbundle import posting, wiring
 
-        return _print_report(posting.status(args.bundle, config_file(), state_dir()))
+        return _print_report(
+            posting.status(args.bundle, config_file(), state_dir(), wiring.SystemClock())
+        )
+    if args.command == "run-due":
+        return _run_due(args.from_launchd)
+    if args.command == "schedule":
+        return _schedule(args.action)
     from postbundle.mcp_server import server  # only `mcp` pays for importing the SDK
 
     server.run("stdio")
@@ -155,10 +171,47 @@ def _auth(account: str) -> int:
     return 0
 
 
-def _print_report(report: "Report") -> int:
+def _run_due(from_launchd: bool) -> int:
+    from postbundle import posting, wiring
+
+    if from_launchd:
+        launchd.mark_run()
+    clock = wiring.SystemClock()
+    report = posting.run_due(config_file(), state_dir(), wiring.publishers(), clock)
+    if from_launchd:  # into a log, which says nothing of a run that had nothing to do
+        if report.posts or report.errors:
+            print(clock.now().isoformat(timespec="seconds"))
+    elif report.valid and not report.posts:
+        print("nothing is due")
+    return _print_report(report)
+
+
+def _schedule(action: str) -> int:
+    from postbundle import wiring
+
+    try:
+        if action == "install":
+            launchd.install(wiring.launchctl, wiring.SystemClock())
+            minutes = launchd.INTERVAL_SECONDS // 60
+            print(
+                f"macOS now runs `postbundle run-due` every {minutes} minutes while you are logged "
+                f"in.\nIts log: {launchd.log_file()}\nTo stop it: postbundle schedule uninstall"
+            )
+        else:
+            launchd.uninstall(wiring.launchctl)
+            print("The scheduler is not installed any more: dated posts wait for you.")
+    except (launchd.ScheduleError, OSError, ValueError) as error:  # ValueError: from plistlib
+        _print(f"error  {error}")
+        return 1
+    return 0
+
+
+def _print_report(report: "Report | DueReport") -> int:
     for post in report.posts:
         date = f"  {post.publish_at.isoformat()}" if post.publish_at else ""
-        _print(f"{post.asset_path} -> {post.account}  {post.status}{date}")
+        date += "  MISSED" if post.missed else ""
+        bundle = f"{post.bundle_id}/" if hasattr(post, "bundle_id") else ""
+        _print(f"{bundle}{post.asset_path} -> {post.account}  {post.status}{date}")
         for line in filter(None, [post.url, post.error, *post.notes]):
             _print(f"      {line}")
     failed = any(post.status in ("failed", "unknown") for post in report.posts)

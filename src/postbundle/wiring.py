@@ -1,5 +1,6 @@
 """The production adapters, for both doors."""
 
+import subprocess
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -21,6 +22,11 @@ class SystemClock:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
+
+
+def launchctl(*arguments: str) -> tuple[int, str]:
+    result = subprocess.run(["/bin/launchctl", *arguments], capture_output=True, text=True)
+    return result.returncode, (result.stderr or result.stdout).strip()
 
 
 def youtube() -> YouTube:

@@ -8,12 +8,13 @@ Ports and adapters. The core owns everything that does not touch the outside wor
 | `TokenStore` | the OS keychain (`keyring`) | an in-memory store |
 | `MediaProbe` | `ffprobe` | a fake returning fixed metadata |
 | `Clock` | the system clock | a fake clock |
+| `Launchctl` | `/bin/launchctl` | a fake that knows what is loaded, and a temporary home folder |
 
 Adding a network is one `Publisher` adapter and its fake server; the core does not change.
 
 ## Two doors, one core
 
-The CLI (`src/postbundle/cli.py`) and the MCP server (`src/postbundle/mcp_server.py`, official MCP Python SDK 2.x over stdio) are thin: both call the same core functions and return the same results, the MCP tools as structured output. `auth` is CLI-only because it opens a browser.
+The CLI (`src/postbundle/cli.py`) and the MCP server (`src/postbundle/mcp_server.py`, official MCP Python SDK 2.x over stdio) are thin: both call the same core functions and return the same results, the MCP tools as structured output. `auth` is CLI-only because it opens a browser, and `schedule` because it changes what macOS runs.
 
 There is no language model inside postbundle: the calling coding agent decides, postbundle executes deterministically.
 
@@ -33,6 +34,10 @@ A TikTok draft is a video sent to the creator's inbox; the API takes no caption,
 
 An adapter whose network has no such mode (Instagram has no drafts and no dates) says so with `holds`. `post` then writes the post as `held`, calling no network, with a snapshot in the row's `held` column: the bundle's folder, the resolved post and the file's SHA-256. `publish` sends the snapshot, and only while the bundle still resolves to the same post and the file has the same digest; otherwise it refuses, and running `post` again holds the new version. A held row that is `uploading` or `unknown` keeps that status when it is held again, because it may be out.
 
+`run_due` sends every bundle's held posts whose date has passed, each one as `publish` does and all under one hold of the journal's lock, so it cannot meet a `post`, a `publish` or another `run_due`; it stops with `already_running` and the next run tries again. It reads the journal only once it has the lock, and asks the clock again just before each post, because the Mac may have slept or the keychain waited for an answer. A post more than an hour late (`LATE_AFTER`) is not sent: `status` computes `missed` from the date, and nothing is stored. A post that cannot go (it changed, its login expired) becomes `failed` with the reason in its row, and is tried again until that hour is over. An `unknown` one is only asked about, as in `publish`.
+
+`src/postbundle/launchd.py` installs the launchd agent that runs `postbundle run-due` every 5 minutes. Its plist names the command by its full path and carries the two `XDG_` folders, because launchd passes on nothing of the shell; it holds no secret. `run-due` needs no `PATH`: `publish` and `run_due` trust the checks `post` made and never call `ffprobe`. An install from a cache folder (`uvx`) is refused.
+
 Instagram publishes in two steps: a container that Meta fills and processes, then the call that makes it public. The checkpoint says `publishing` from just before that call. If its answer is lost, the adapter asks for the container's status and never repeats the call by itself: `PUBLISHED` means it is out, `ERROR` and `EXPIRED` mean it never will be, and anything else is `OutcomeUnknown`. A container is used for 23 hours at most (Meta ends it at 24), and only for the same text and file.
 
 A new journal column is added when the journal is opened (`Journal._migrate`); existing rows stay.
@@ -46,7 +51,8 @@ Transient errors get 5 tries with growing, random waits (`src/postbundle/retry.p
 ## State
 
 - User config (accounts, the user's own app client IDs): `$XDG_CONFIG_HOME/postbundle/config.toml`, default `~/.config/postbundle/config.toml`.
-- Journal: SQLite under `$XDG_STATE_HOME/postbundle/`, default `~/.local/state/postbundle/`, readable only by the user.
+- Journal: SQLite under `$XDG_STATE_HOME/postbundle/`, default `~/.local/state/postbundle/`, readable only by the user. The scheduler's log and the time of its last run are there too.
+- Scheduler: `~/Library/LaunchAgents/postbundle.run-due.plist`, readable only by the user.
 - Tokens: only in the OS keychain, never in files.
 
 ## Testing

@@ -44,10 +44,11 @@ class Held(BaseModel):
 
 class PostStatus(BaseModel):
     """What the journal knows of a post. `held` waits here for `publish`, nothing is on the network
-    yet; `publish_at` is the date it was given. `draft` is on the network, private; `public` is out.
-    `failed` says why in `error` and is tried again by the next `post` or `publish`; so is
-    `uploading`, one that was cut short or is still going in another run. `unknown` may be on the
-    network already. `notes` are what the creator has to know or do."""
+    yet; `publish_at` is the date it was given, and `missed` says that the date passed without it
+    going out and that it waits for the creator to publish it or give it another. `draft` is on the
+    network, private; `public` is out. `failed` says why in `error` and is tried again by the next
+    `post` or `publish`; so is `uploading`, one that was cut short or is still going in another run.
+    `unknown` may be on the network already. `notes` are what the creator has to know or do."""
 
     asset_path: str
     account: str
@@ -55,6 +56,7 @@ class PostStatus(BaseModel):
     network_id: str | None = None
     url: str | None = None
     publish_at: AwareDatetime | None = None
+    missed: bool = False
     error: str | None = None
     notes: list[str] = []
 
@@ -101,16 +103,29 @@ class Journal:
             yield
 
     def posts(self, bundle_id: str) -> list[PostStatus]:
+        return [row for _, row in self._select("bundle_id = ?", bundle_id)]
+
+    def held_with_date(self) -> list[tuple[str, PostStatus]]:
+        """Every bundle's posts that wait here for their date, or for another try, with their
+        bundle's ID."""
+        return self._select("status != 'public' AND json_extract(held, '$.post.publish_at') > ''")
+
+    def _select(self, where: str, *values: str) -> list[tuple[str, PostStatus]]:
         rows = self._db.execute(
             "SELECT asset_path, account, status, network_id, url, error, notes, "
-            "json_extract(held, '$.post.publish_at') FROM posts "
-            "WHERE bundle_id = ? ORDER BY rowid",
-            (bundle_id,),
+            "json_extract(held, '$.post.publish_at'), bundle_id FROM posts "
+            f"WHERE {where} ORDER BY rowid",
+            values,
         )
         fields = ("asset_path", "account", "status", "network_id", "url", "error")
         return [
-            PostStatus(
-                **dict(zip(fields, row, strict=False)), notes=json.loads(row[6]), publish_at=row[7]
+            (
+                row[8],
+                PostStatus(
+                    **dict(zip(fields, row, strict=False)),
+                    notes=json.loads(row[6]),
+                    publish_at=row[7],
+                ),
             )
             for row in rows
         ]

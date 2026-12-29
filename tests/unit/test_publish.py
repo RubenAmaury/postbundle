@@ -1,8 +1,10 @@
 """Posts Instagram has no drafts for: `post` holds them, `publish` sends them, `status` tells."""
 
+import fcntl
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -16,9 +18,10 @@ from fake_instagram import (
 )
 from fake_server import FakeClock, MemoryTokens
 
+from postbundle.journal import PostStatus
 from postbundle.manifest import Network
 from postbundle.ports import MediaInfo, Publisher
-from postbundle.posting import Report, post, publish, status
+from postbundle.posting import DueReport, Report, post, publish, run_due, status
 
 NAME = "launch/a.mp4@instagram:brand"
 MANIFEST = """
@@ -46,22 +49,29 @@ class Creator:
         (self.bundle / "a.mp4").write_bytes(b"video a")
         (self.bundle / "i.jpg").write_bytes(b"\xff\xd8 image")
         self.config.write_text(CONFIG)
+        self.clock = FakeClock()
         self.tokens = MemoryTokens()
         self.tokens.set("instagram:brand", PAGE_TOKEN)
 
     def publishers(self) -> dict[Network, Publisher]:
-        return {"instagram": instagram_at(self.fake.url, self.config, self.tokens, FakeClock())}
+        return {"instagram": instagram_at(self.fake.url, self.config, self.tokens, self.clock)}
 
     def post(self, manifest: str = MANIFEST) -> Report:
         (self.bundle / "post.yaml").write_text(manifest)
-        return post(self.bundle, Probe(), self.config, self.state, self.publishers())
+        return post(self.bundle, Probe(), self.config, self.state, self.publishers(), self.clock)
 
     def publish(self, name: str = NAME, retry_unknown: bool = False) -> Report:
-        return publish(name, self.config, self.state, self.publishers(), retry_unknown)
+        return publish(name, self.config, self.state, self.publishers(), self.clock, retry_unknown)
+
+    def run_due(self) -> DueReport:
+        return run_due(self.config, self.state, self.publishers(), self.clock)
+
+    def row(self) -> PostStatus:
+        [row] = status(self.bundle, self.config, self.state, self.clock).posts
+        return row
 
     def status(self) -> str:
-        [row] = status(self.bundle, self.config, self.state).posts
-        return row.status
+        return self.row().status
 
 
 @pytest.fixture
@@ -70,7 +80,7 @@ def creator(tmp_path: Path) -> Iterator[Creator]:
         yield Creator(tmp_path, fake)
 
 
-def rules(report: Report) -> list[str]:
+def rules(report: Report | DueReport) -> list[str]:
     assert report.valid is not bool(report.errors)
     return [error.rule for error in report.errors]
 
@@ -106,7 +116,7 @@ def test_a_scheduled_post_is_held_with_its_date(creator: Creator) -> None:
     )
     [held] = result.posts
     assert held.status == "held" and held.publish_at and held.publish_at.isoformat() == date
-    assert status(creator.bundle, creator.config, creator.state) == result
+    assert status(creator.bundle, creator.config, creator.state, creator.clock) == result
     assert creator.fake.requests == []
 
 
@@ -225,3 +235,131 @@ def test_a_journal_from_the_first_version_keeps_its_rows(creator: Creator) -> No
         ["n"],
     )
     assert rules(creator.publish("launch/long.mp4@youtube:es")) == ["not_held"]
+
+
+HOUR = timedelta(hours=1)
+
+
+def dated(date: str = "2026-12-29T13:00:00Z", manifest: str = MANIFEST) -> str:
+    """The clock starts at 12:00Z."""
+    return manifest.replace('brand"}', f'brand", mode: scheduled, publish_at: {date}}}')
+
+
+def test_run_due_sends_a_post_once_its_date_has_passed_and_never_twice(creator: Creator) -> None:
+    [held] = creator.post(dated("2026-12-29T08:00:00-05:00")).posts
+    assert any("postbundle schedule install" in note for note in held.notes)
+    assert creator.run_due().posts == []
+    assert creator.fake.requests == []
+
+    creator.clock.time += HOUR
+    result = creator.run_due()
+    [out] = result.posts
+    assert (result.valid, out.bundle_id, out.asset_path, out.status) == (
+        True,
+        "launch",
+        "a.mp4",
+        "public",
+    )
+    assert creator.run_due().posts == []
+    assert creator.status() == "public" and creator.fake.published == [0]
+
+
+def test_run_due_never_sends_a_draft(creator: Creator) -> None:
+    creator.post()
+    creator.clock.time += 1000 * HOUR
+    assert creator.run_due().posts == []
+    assert creator.fake.requests == [] and not creator.row().missed
+
+
+def test_a_slot_over_an_hour_past_is_missed_until_the_creator_sends_it(creator: Creator) -> None:
+    creator.post(dated())
+    creator.clock.time += 2 * HOUR
+    assert not creator.row().missed  # exactly at the tolerance
+
+    creator.clock.time += timedelta(seconds=1)
+    assert creator.run_due().posts == [] and creator.fake.requests == []
+    row = creator.row()
+    assert (row.status, row.missed) == ("held", True)
+    assert f"postbundle publish {NAME}" in row.notes[0]
+
+    [out] = creator.publish().posts
+    assert (out.status, out.missed) == ("public", False)
+
+
+def test_a_missed_post_with_a_new_date_waits_for_it(creator: Creator) -> None:
+    creator.post(dated())
+    creator.clock.time += 5 * HOUR
+    [held] = creator.post(dated("2026-12-29T18:00:00Z")).posts
+    assert (held.status, held.missed) == ("held", False)
+    assert creator.run_due().posts == []
+    creator.clock.time += HOUR
+    assert [p.status for p in creator.run_due().posts] == ["public"]
+
+
+def test_a_changed_post_is_reported_and_the_others_still_go_out(creator: Creator) -> None:
+    both = dated().replace("}]", '}, {asset: i, account: "instagram:brand", ')
+    both += "mode: scheduled, publish_at: 2026-12-29T13:00:01Z}]"
+    both = both.replace("i.jpg", 'i.jpg, public_url: "https://example.com/i.jpg"')
+    creator.post(both)
+    (creator.bundle / "a.mp4").write_bytes(b"video b")
+    creator.clock.time += 1.5 * HOUR
+    changed, out = creator.run_due().posts
+    assert (changed.status, out.status) == ("failed", "public")
+    assert "changed_since_held" in str(changed.error)
+    rows = status(creator.bundle, creator.config, creator.state, creator.clock).posts
+    assert "changed_since_held" in str(rows[0].error)
+
+    assert creator.post(both).posts[0].status == "held"
+    assert [p.status for p in creator.run_due().posts] == ["public"]
+
+
+def test_a_crash_in_one_post_does_not_stop_the_others(
+    creator: Creator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creator.post(dated())
+    creator.clock.time += HOUR
+
+    def crash(*_: object) -> None:
+        raise ValueError(PAGE_TOKEN)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("postbundle.instagram.Instagram.create", crash)
+        [broken] = creator.run_due().posts
+    assert broken.error == "postbundle stopped at an error of its own (ValueError)"
+    assert [p.status for p in creator.run_due().posts] == ["public"]
+
+
+def test_run_due_asks_about_an_unknown_post_but_does_not_repeat_it(creator: Creator) -> None:
+    creator.post(dated())
+    creator.clock.time += HOUR
+    creator.fake.faults = list(UNKNOWN)
+    for _ in range(2):
+        assert [p.status for p in creator.run_due().posts] == ["unknown"]
+    assert len(creator.fake.sent("POST /media_publish")) == 1
+
+
+def test_a_slot_that_passes_while_the_run_waits_is_not_sent(creator: Creator) -> None:
+    """The Mac can sleep, or the keychain can wait for an answer, in the middle of a run."""
+    creator.post(dated())
+    creator.clock.time += HOUR
+    publisher = creator.publishers()["instagram"]
+    ready = publisher.account_problem
+
+    def slow(account: str) -> str | None:
+        creator.clock.time += 5 * HOUR
+        return ready(account)
+
+    publisher.account_problem = slow  # type: ignore[method-assign]
+    [late] = run_due(creator.config, creator.state, {"instagram": publisher}, creator.clock).posts
+    assert late.missed and "missed_slot" in str(late.error)
+    assert creator.fake.containers == []
+
+
+def test_run_due_waits_for_another_run(creator: Creator) -> None:
+    creator.post(dated())
+    creator.clock.time += HOUR
+    with (creator.state / "post.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert rules(creator.run_due()) == ["already_running"]
+    assert creator.fake.requests == []
+    assert [p.status for p in creator.run_due().posts] == ["public"]

@@ -1,5 +1,6 @@
 """The core's run loop: `post` creates a bundle's posts, or holds the ones their network has no
-drafts for; `publish` sends a held one; `status` tells what became of them."""
+drafts for; `publish` sends a held one; `run_due` sends those whose date has passed; `status` tells
+what became of them."""
 
 import hashlib
 import re
@@ -7,6 +8,7 @@ import shlex
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 from postbundle.bundle import Plan, PlannedPost, Validation, plan
@@ -14,6 +16,7 @@ from postbundle.journal import AlreadyRunning, Held, Journal, PostStatus
 from postbundle.manifest import Network, Problem, RuleBroken, bundle_file
 from postbundle.ports import (
     Checkpoint,
+    Clock,
     MediaInfo,
     MediaProbe,
     OutcomeUnknown,
@@ -25,6 +28,9 @@ from postbundle.rules import NAMES
 
 TO_DO = ("not_posted", "held", "uploading", "failed", "unknown")
 MAYBE_OUT = ("uploading", "unknown")
+NOT_OUT = ("held", "uploading", "failed")
+
+LATE_AFTER = timedelta(hours=1)  # a post this far past its date is not sent by itself any more
 
 Key = tuple[str, str, str]  # bundle ID, asset path, account
 
@@ -36,12 +42,24 @@ class Report(Validation):
     posts: list[PostStatus]
 
 
+class DuePost(PostStatus):
+    bundle_id: str
+
+
+class DueReport(Validation):
+    """What became of each post, of any bundle, whose date had come. One that could not go says why
+    in its `error`. When not `valid`, `errors` say why no post was tried."""
+
+    posts: list[DuePost]
+
+
 def post(
     bundle: Path,
     probe: MediaProbe,
     config: Path,
     state: Path,
     publishers: Mapping[Network, Publisher],
+    clock: Clock,
     retry_unknown: bool = False,
 ) -> Report:
     """Creates every post that is not there yet, or none when any of them could not be created."""
@@ -60,9 +78,9 @@ def post(
                 _hold(bundle, bundle_id, item, journal, _status(rows, item))
             else:
                 _create(bundle, bundle_id, item, journal, publishers, retry_unknown)
-        return _report(planned, journal)
+        return _report(planned, journal, clock)
 
-    return _locked(state, bundle_id, run)
+    return _report_of(bundle_id, _locked(state, run))
 
 
 def publish(
@@ -70,6 +88,7 @@ def publish(
     config: Path,
     state: Path,
     publishers: Mapping[Network, Publisher],
+    clock: Clock,
     retry_unknown: bool = False,
 ) -> Report:
     """Sends one held post, named `<bundle ID>/<asset path>@<account>`, as it was held: when the
@@ -79,37 +98,43 @@ def publish(
         message = f"{name!r} is not a post: write <bundle ID>/<asset path>@<account>"
         return _refused(None, [Problem(rule="unknown_post", message=message)])
     key: Key = (match[1], match[2], match[3])
-    bundle_id, asset_path, account = key
-
-    def run(journal: Journal) -> Report:
-        def refused(rule: str, message: str) -> Report:
-            network = account.partition(":")[0]
-            problem = Problem(rule=rule, message=message, account=account, network=network)
-            return _refused(bundle_id, [problem])
-
-        row = _by_key(journal, bundle_id).get((asset_path, account))
-        if row is None:
-            return refused("unknown_post", f"the journal has no post {name!r}")
-        if row.status != "public":
-            held = journal.held(*key)
-            if held is None:
-                return refused("not_held", f"{name!r} is not held here: run post on its bundle")
-            if errors := _cannot_post([held.post], publishers, publishing=True):
-                return _refused(bundle_id, errors)
-            if _changed(held, bundle_id, config):
-                return refused(
-                    "changed_since_held",
-                    f"the bundle in {held.bundle} changed or is gone since this post was held: "
-                    "check it, run post on it to hold the post as it is now, and publish again",
-                )
-            _create(held.bundle, bundle_id, held.post, journal, publishers, retry_unknown)
-            row = _by_key(journal, bundle_id)[asset_path, account]
-        return Report(valid=True, errors=[], bundle_id=bundle_id, posts=[row])
-
-    return _locked(state, bundle_id, run)
+    sent = _locked(
+        state, lambda journal: _send(key, journal, config, publishers, clock, retry_unknown)
+    )
+    return _report_of(key[0], sent)
 
 
-def status(bundle: Path, config: Path, state: Path) -> Report:
+def run_due(
+    config: Path, state: Path, publishers: Mapping[Network, Publisher], clock: Clock
+) -> DueReport:
+    """Sends every held post whose date has passed, as `publish` does, but not one that is late by
+    more than `LATE_AFTER`: that one is the creator's to send."""
+
+    def run(journal: Journal) -> DueReport:
+        posts = []
+        for bundle_id, row in journal.held_with_date():
+            if (row.publish_at and row.publish_at > clock.now()) or _is_late(row, clock):
+                continue
+            key: Key = (bundle_id, row.asset_path, row.account)
+            try:
+                errors = _send(key, journal, config, publishers, clock, only_in_time=True).errors
+                error = "; ".join(f"{problem.rule}: {problem.message}" for problem in errors)
+            except Exception as crash:  # one post must not keep the others from going out
+                # Without its text, which could hold anything: this ends up in a log.
+                error = f"postbundle stopped at an error of its own ({type(crash).__name__})"
+            row = _by_key(journal, bundle_id)[row.asset_path, row.account]
+            if error:
+                row.error = error
+                row.status = row.status if row.status in MAYBE_OUT else "failed"
+                journal.record(bundle_id, row)
+            posts.append(DuePost(bundle_id=bundle_id, **dict(_as_of(bundle_id, row, clock))))
+        return DueReport(valid=True, errors=[], posts=posts)
+
+    ran = _locked(state, run)
+    return DueReport(valid=False, errors=[ran], posts=[]) if isinstance(ran, Problem) else ran
+
+
+def status(bundle: Path, config: Path, state: Path, clock: Clock) -> Report:
     """What the journal has on each post of the bundle. Asks no network, needs no asset."""
     planned = plan(bundle, _NoProbe(), config)
     if planned.bundle_id is None:
@@ -119,20 +144,93 @@ def status(bundle: Path, config: Path, state: Path) -> Report:
     except (OSError, sqlite3.Error) as error:
         return _refused(planned.bundle_id, [_journal_problem(state, error)])
     with closing(journal):
-        return _report(planned, journal)
+        return _report(planned, journal, clock)
 
 
-def _locked(state: Path, bundle_id: str, run: Callable[[Journal], Report]) -> Report:
+def _locked[R](state: Path, run: Callable[[Journal], R]) -> R | Problem:
+    """What `run` returns, called while no other run can post, or why it could not be called."""
     try:
         journal = Journal(state)
     except (OSError, sqlite3.Error) as error:
-        return _refused(bundle_id, [_journal_problem(state, error)])
+        return _journal_problem(state, error)
     try:
         with closing(journal), journal.posting():
             return run(journal)
     except AlreadyRunning:
         message = "another postbundle is posting: wait for it, or stop it"
-        return _refused(bundle_id, [Problem(rule="already_running", message=message)])
+        return Problem(rule="already_running", message=message)
+
+
+def _report_of(bundle_id: str, ran: Report | Problem) -> Report:
+    return _refused(bundle_id, [ran]) if isinstance(ran, Problem) else ran
+
+
+def _send(
+    key: Key,
+    journal: Journal,
+    config: Path,
+    publishers: Mapping[Network, Publisher],
+    clock: Clock,
+    retry_unknown: bool = False,
+    only_in_time: bool = False,
+) -> Report:
+    bundle_id, asset_path, account = key
+    name = _name(*key)
+
+    def refused(rule: str, message: str) -> Report:
+        network = account.partition(":")[0]
+        problem = Problem(rule=rule, message=message, account=account, network=network)
+        return _refused(bundle_id, [problem])
+
+    row = _by_key(journal, bundle_id).get((asset_path, account))
+    if row is None:
+        return refused("unknown_post", f"the journal has no post {name!r}")
+    if row.status != "public":
+        held = journal.held(*key)
+        if held is None:
+            return refused("not_held", f"{name!r} is not held here: run post on its bundle")
+        if errors := _cannot_post([held.post], publishers, publishing=True):
+            return _refused(bundle_id, errors)
+        if _changed(held, bundle_id, config):
+            return refused(
+                "changed_since_held",
+                f"the bundle in {held.bundle} changed or is gone since this post was held: "
+                "check it, run post on it to hold the post as it is now, and publish again",
+            )
+        # Asked last: the keychain may have waited for an answer, or the Mac slept.
+        if only_in_time and _is_late(row, clock):
+            return refused("missed_slot", "its date passed too long ago to send it by itself")
+        _create(held.bundle, bundle_id, held.post, journal, publishers, retry_unknown)
+        row = _by_key(journal, bundle_id)[asset_path, account]
+    row = _as_of(bundle_id, row, clock)
+    return Report(valid=True, errors=[], bundle_id=bundle_id, posts=[row])
+
+
+def _name(bundle_id: str, asset_path: str, account: str) -> str:
+    """What `publish` takes."""
+    return f"{bundle_id}/{asset_path}@{account}"
+
+
+def _is_late(row: PostStatus, clock: Clock) -> bool:
+    return row.publish_at is not None and clock.now() - row.publish_at > LATE_AFTER
+
+
+def _as_of(bundle_id: str, row: PostStatus, clock: Clock) -> PostStatus:
+    """The row, saying what its date means now."""
+    if row.publish_at is None or row.status not in NOT_OUT:
+        return row
+    if missed := _is_late(row, clock):
+        name = shlex.quote(_name(bundle_id, row.asset_path, row.account))
+        note = (
+            f"MISSED: it did not go out at its date. Send it now: postbundle publish {name}, or "
+            "change its publish_at and run post on its bundle again"
+        )
+    else:
+        note = (
+            "postbundle run-due sends it at its date. It runs by itself while this Mac is on and "
+            "awake, once you have run: postbundle schedule install"
+        )
+    return row.model_copy(update={"missed": missed, "notes": [note, *row.notes]})
 
 
 class _NoProbe:
@@ -155,10 +253,8 @@ def _hold(
         journal.save_held(*key, None)
         return
     if row.status not in MAYBE_OUT:
-        name = shlex.quote(f"{bundle_id}/{item.asset_path}@{item.account}")
+        name = shlex.quote(_name(*key))
         notes = [f"Nothing is on {NAMES[item.network]} yet. To send it: postbundle publish {name}"]
-        if item.publish_at:
-            notes.append("Its date does not send it yet: publish it yourself")
         if item.ai_generated is None:
             notes.append("ai_generated is not declared: set it if realistic parts are AI-made")
         row = PostStatus(
@@ -266,14 +362,15 @@ def _status(rows: dict[tuple[str, str], PostStatus], item: PlannedPost) -> PostS
     )
 
 
-def _report(planned: Plan, journal: Journal) -> Report:
+def _report(planned: Plan, journal: Journal, clock: Clock) -> Report:
     """The manifest's posts in its order, then any the journal has that it no longer lists."""
     assert planned.bundle_id is not None
     rows = _by_key(journal, planned.bundle_id)
     listed = [_status(rows, item) for item in planned.posts]
     keys = {(row.asset_path, row.account) for row in listed}
     others = [row for key, row in rows.items() if key not in keys]
-    return Report(valid=True, errors=[], bundle_id=planned.bundle_id, posts=listed + others)
+    posts = [_as_of(planned.bundle_id, row, clock) for row in listed + others]
+    return Report(valid=True, errors=[], bundle_id=planned.bundle_id, posts=posts)
 
 
 def _refused(bundle_id: str | None, errors: list[Problem]) -> Report:

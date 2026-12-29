@@ -108,6 +108,13 @@ class MediaProbe(Protocol):
     def probe(self, path: Path) -> MediaInfo: ...
 
 
+class Launchctl(Protocol):
+    """Runs macOS's `launchctl` for the current user."""
+
+    def __call__(self, *arguments: str) -> tuple[int, str]:
+        """Its exit code, and what it printed."""
+
+
 class Clock(Protocol):
     """Time, so waiting is testable. `now` has its timezone."""
 
