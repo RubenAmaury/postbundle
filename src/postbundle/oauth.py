@@ -33,6 +33,25 @@ class _Listener(ThreadingTCPServer):  # threads: browsers open spare connections
     daemon_threads = True
 
 
+def ask_permission_by_address(
+    auth_url: str, params: dict[str, str], log_in: Callable[[str], str]
+) -> str:
+    """The same for a network that sends a login only to an https address, where no listener here
+    can be: `log_in` opens the login and returns the address the browser ended at, which the
+    creator copies. Returns the code; the app's secret is what makes it worthless to others."""
+    state = secrets.token_urlsafe(32)
+    query = params | {"response_type": "code", "state": state}
+    try:
+        answer = parse_qs(urlsplit(log_in(f"{auth_url}?{urlencode(query)}").strip()).query)
+    except ValueError:
+        answer = {}
+    if not secrets.compare_digest(answer.get("state", [""])[0].encode(), state.encode()):
+        raise PublishError("that is not the address this login ended at: run it again")
+    if "code" not in answer:
+        raise PublishError(f"the login was refused: {answer.get('error', ['no reason given'])[0]}")
+    return answer["code"][0]
+
+
 def ask_permission(
     auth_url: str,
     params: dict[str, str],

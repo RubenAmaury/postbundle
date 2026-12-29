@@ -9,11 +9,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
+from postbundle.bundle import PlannedPost
 from postbundle.ports import Checkpoint
 
-Status = Literal["not_posted", "uploading", "draft", "failed", "unknown"]
+Status = Literal["not_posted", "uploading", "held", "draft", "public", "failed", "unknown"]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -32,16 +33,28 @@ CREATE TABLE IF NOT EXISTS posts (
 """
 
 
+class Held(BaseModel):
+    """A post that waits here for `publish`, exactly as the creator last saw it. `post` holds it
+    again after an edit."""
+
+    bundle: Path
+    asset_sha256: str
+    post: PlannedPost
+
+
 class PostStatus(BaseModel):
-    """What the journal knows of a post. `failed` says why in `error` and is tried again by the
-    next `post`; so is `uploading`, one that was cut short or is still going in another run.
-    `unknown` may be on the network already. `notes` are what the creator has to know or do."""
+    """What the journal knows of a post. `held` waits here for `publish`, nothing is on the network
+    yet; `publish_at` is the date it was given. `draft` is on the network, private; `public` is out.
+    `failed` says why in `error` and is tried again by the next `post` or `publish`; so is
+    `uploading`, one that was cut short or is still going in another run. `unknown` may be on the
+    network already. `notes` are what the creator has to know or do."""
 
     asset_path: str
     account: str
     status: Status = "not_posted"
     network_id: str | None = None
     url: str | None = None
+    publish_at: AwareDatetime | None = None
     error: str | None = None
     notes: list[str] = []
 
@@ -59,6 +72,17 @@ class Journal:
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(path, autocommit=True)
         self._db.execute(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Adds what the first version's journal lacks. Its rows stay as they are."""
+        self._db.execute("BEGIN IMMEDIATE")  # two processes may open it at once
+        try:
+            columns = [row[1] for row in self._db.execute("PRAGMA table_info(posts)")]
+            if "held" not in columns:
+                self._db.execute("ALTER TABLE posts ADD COLUMN held TEXT")
+        finally:
+            self._db.execute("COMMIT")
 
     def close(self) -> None:
         self._db.close()
@@ -78,13 +102,16 @@ class Journal:
 
     def posts(self, bundle_id: str) -> list[PostStatus]:
         rows = self._db.execute(
-            "SELECT asset_path, account, status, network_id, url, error, notes FROM posts "
+            "SELECT asset_path, account, status, network_id, url, error, notes, "
+            "json_extract(held, '$.post.publish_at') FROM posts "
             "WHERE bundle_id = ? ORDER BY rowid",
             (bundle_id,),
         )
         fields = ("asset_path", "account", "status", "network_id", "url", "error")
         return [
-            PostStatus(**dict(zip(fields, row, strict=False)), notes=json.loads(row[6]))
+            PostStatus(
+                **dict(zip(fields, row, strict=False)), notes=json.loads(row[6]), publish_at=row[7]
+            )
             for row in rows
         ]
 
@@ -95,8 +122,25 @@ class Journal:
         ).fetchone()
         return json.loads(row[0]) if row and row[0] else None
 
+    def held(self, bundle_id: str, asset_path: str, account: str) -> Held | None:
+        row = self._db.execute(
+            "SELECT held FROM posts WHERE bundle_id = ? AND asset_path = ? AND account = ?",
+            (bundle_id, asset_path, account),
+        ).fetchone()
+        try:
+            return Held.model_validate_json(row[0]) if row and row[0] else None
+        except ValidationError:  # held by a version whose posts had other fields: hold it again
+            return None
+
+    def save_held(self, bundle_id: str, asset_path: str, account: str, held: Held | None) -> None:
+        self._db.execute(
+            "UPDATE posts SET held = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE bundle_id = ? AND asset_path = ? AND account = ?",
+            (held and held.model_dump_json(), bundle_id, asset_path, account),
+        )
+
     def record(self, bundle_id: str, post: PostStatus) -> None:
-        """Writes the post's row. Its checkpoint stays."""
+        """Writes the post's row. Its checkpoint and what it holds (with its date) stay."""
         self._db.execute(
             "INSERT INTO posts (bundle_id, asset_path, account, status, network_id, url, error, "
             "notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "

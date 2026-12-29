@@ -27,7 +27,7 @@ postbundle validate examples/sample-bundle
 postbundle plan examples/sample-bundle
 ```
 
-`postbundle doctor` checks your setup; it reports the made-up YouTube and TikTok accounts as not connected.
+`postbundle doctor` checks your setup; it reports the made-up accounts as not connected.
 
 For your own content, copy the sample folder, put your files in it, edit its `post.yaml`, and name your accounts in `~/.config/postbundle/config.toml`.
 
@@ -40,7 +40,7 @@ postbundle post path/to/bundle
 postbundle status path/to/bundle
 ```
 
-Each video goes up as a private draft with its metadata, and both commands print its YouTube Studio link. So far `post` makes only YouTube drafts: a bundle that also has a scheduled or public YouTube post, or a post for another network, is refused before anything is uploaded.
+Each video goes up as a private draft with its metadata, and both commands print its YouTube Studio link. So far a YouTube post can only be a draft: a bundle with a scheduled or public one is refused before anything is uploaded.
 
 Run `post` again when a post failed or was cut short: it continues that upload and skips the posts already there. A post is `unknown` when the connection was lost at the very end and YouTube cannot say whether it has the video. Look in Studio, and only if it is not there run `postbundle post --retry-unknown path/to/bundle`.
 
@@ -51,6 +51,19 @@ Run `post` again when a post failed or was cut short: it continues that upload a
 [Set up your TikTok app and log in](https://github.com/RubenAmaury/postbundle/blob/main/docs/tiktok-setup.md) once per account. Then `postbundle post` sends each TikTok video to that account's inbox in the TikTok app, where you finish and post it. TikTok takes only the video, so `postbundle status` shows the caption and hashtags to paste, and reminds you of the AI label.
 
 A TikTok post is `unknown` when postbundle cannot tell whether the draft arrived. Run `post` again to ask TikTok; use `--retry-unknown` only if the draft is not in your inbox.
+
+## Post to Instagram
+
+[Set up your Meta app and log in](https://github.com/RubenAmaury/postbundle/blob/main/docs/instagram-setup.md) once per account. Instagram's API has no drafts, so `post` holds them on your Mac, and you make each one public when you want:
+
+```sh
+postbundle post path/to/bundle
+postbundle publish launch/short.mp4@instagram:brand  # <bundle ID>/<asset path>@<account>
+```
+
+`publish` sends what `post` held. When you changed the post or its file since, it sends nothing: run `post` again to hold the new version. A scheduled post is held with its date, and for now you publish it yourself too. A post with `mode: public` goes public with `post`.
+
+A post is `unknown` when the connection was lost while publishing and Instagram cannot say whether it is out. Run the same command again to ask it once more. Look at the profile, and only if the post is not there add `--retry-unknown`.
 
 ## Use it from a coding agent
 
@@ -89,15 +102,16 @@ args = ["postbundle", "mcp"]
 ## Commands
 
 - `postbundle version`: the installed version.
-- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube and TikTok account is connected, with a fix for each failing check.
+- `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, and that each YouTube, Instagram and TikTok account is connected, with a fix for each failing check.
 - `postbundle validate <bundle>`: checks every asset and text against the rules of each network it goes to. Uploads nothing.
 - `postbundle plan <bundle>`: lists every post the bundle would create, with its final metadata, mode and date. Uploads nothing.
-- `postbundle auth youtube --account <name>`, `postbundle auth tiktok --account <name>`: connects an account in the browser.
-- `postbundle post <bundle>`: creates the bundle's posts, or none if any of them cannot be created.
+- `postbundle auth <network> --account <name>`: connects an account in the browser; the network is `youtube`, `instagram` or `tiktok`.
+- `postbundle post <bundle>`: creates the bundle's posts, or none if any of them cannot be created. Instagram drafts are held on your Mac.
+- `postbundle publish <post>`: makes one held post public.
 - `postbundle status <bundle>`: shows what became of each post, with its link and what is left for you to do.
 - `postbundle mcp`: the MCP server over stdio, for Claude Code, Claude Desktop, Codex or any MCP client.
 
-`validate`, `plan`, `post` and `status` are MCP tools too, with structured results.
+`validate`, `plan`, `post`, `publish` and `status` are MCP tools too, with structured results.
 
 ## Bundles
 

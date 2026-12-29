@@ -5,6 +5,10 @@
 # To send drafts to TikTok, add your own TikTok app to each account (docs/tiktok-setup.md):
 # client_key = "your client key"
 # client_secret = "your client secret"
+# To post to Instagram, add your own Meta app (docs/instagram-setup.md):
+# app_id = "your app ID"
+# app_secret = "your app secret"
+# config_id = "your configuration ID"
 [accounts.youtube.es]
 [accounts.youtube.en]
 [accounts.instagram.brand]

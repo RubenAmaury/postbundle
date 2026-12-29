@@ -97,6 +97,12 @@ def plan(bundle: Path, probe: MediaProbe, config: Path) -> Plan:
             if isinstance(info, RuleBroken):
                 raise info
             broken += rules.check_media(planned.network, info)
+            if (planned.network, info.kind, planned.public_url) == ("instagram", "image", None):
+                message = (
+                    f"Instagram takes an image only from a public address: put the same JPEG "
+                    f"online and give its https address as public_url of the asset {post.asset!r}"
+                )
+                raise RuleBroken("public_url_missing", message)
         except RuleBroken as error:
             broken.append((error.rule, error.message))
         errors += [_problem(rule, text, post.account, post.asset) for rule, text in broken]

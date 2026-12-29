@@ -3,12 +3,15 @@ import stat
 from pathlib import Path
 
 import pytest
+from fake_instagram import CONFIG, PAGE_TOKEN, FakeInstagram, instagram_at
 from fake_server import FakeClock, MemoryTokens
 from fake_tiktok import FakeTikTok, tiktok_at, without_secrets
 from fake_youtube import REFRESH_TOKEN, FakeYouTube, youtube_at
 
+from postbundle import wiring
 from postbundle.cli import main
 from postbundle.config import config_file
+from postbundle.instagram import Instagram
 from postbundle.youtube import YouTube
 
 
@@ -130,6 +133,7 @@ def _connect(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube, tokens: MemoryT
 
     monkeypatch.setattr("postbundle.wiring.youtube", youtube)
     monkeypatch.setattr("postbundle.wiring.tiktok", lambda: None)
+    monkeypatch.setattr("postbundle.wiring.instagram", lambda: None)
 
 
 def test_auth_connects_an_account_and_post_and_status_print_its_posts(
@@ -169,6 +173,46 @@ def test_auth_connects_an_account_and_post_and_status_print_its_posts(
 
         assert main(["status", bundle]) == 0
         assert capsys.readouterr().out == printed
+
+
+def test_auth_instagram_then_post_holds_and_publish_sends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, "Launch")
+    (tmp_path / "long.mp4").write_bytes(b"video")
+    (tmp_path / "post.yaml").write_text(
+        "id: launch\nassets: {long: {path: long.mp4}}\n"
+        'posts: [{asset: long, account: "instagram:brand", ai_generated: true}]'
+    )
+    config_file().write_text(CONFIG)
+    tokens = MemoryTokens()
+    opened: list[str] = []
+    with FakeInstagram() as fake:
+
+        def instagram() -> Instagram:
+            return instagram_at(fake.url, config_file(), tokens, FakeClock())
+
+        monkeypatch.setattr(wiring, "instagram", instagram)
+        monkeypatch.setattr(wiring, "youtube", lambda: None)
+        monkeypatch.setattr(wiring, "tiktok", lambda: None)
+        log_in = fake.log_in()
+        monkeypatch.setattr("webbrowser.open", opened.append)
+        monkeypatch.setattr("builtins.input", lambda prompt: log_in(opened[-1]))
+
+        assert main(["auth", "instagram", "--account", "brand"]) == 0
+        assert "instagram:brand now posts to brand.official" in capsys.readouterr().out
+        assert tokens.tokens == {"instagram:brand": PAGE_TOKEN}
+        assert main(["doctor"]) == 0
+        assert "pass  instagram:brand login" in capsys.readouterr().out
+
+        assert main(["post", bundle]) == 0
+        assert capsys.readouterr().out.startswith("long.mp4 -> instagram:brand  held\n")
+        assert main(["publish", "launch/long.mp4@instagram:brand"]) == 0
+        printed = capsys.readouterr().out
+        assert "public\n      https://www.instagram.com/reel/900/" in printed
+        assert main(["status", bundle]) == 0
+        assert capsys.readouterr().out == printed
+        assert main(["publish", "nothing"]) == 1
 
 
 def test_auth_says_what_is_missing(
@@ -211,6 +255,7 @@ def test_a_tiktok_draft_goes_to_the_inbox_and_status_shows_what_to_paste(
             lambda: tiktok_at(fake.url, config_file(), tokens, FakeClock()),
         )
         monkeypatch.setattr("postbundle.wiring.youtube", lambda: None)
+        monkeypatch.setattr("postbundle.wiring.instagram", lambda: None)
         monkeypatch.setattr("webbrowser.open", fake.browser())
 
         assert main(["auth", "tiktok", "--account", "brand"]) == 0

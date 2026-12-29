@@ -322,6 +322,7 @@ HOUR = 3600
 
 def rules_broken(workspace: Workspace, account: str, media: MediaInfo) -> list[str]:
     manifest = MANIFEST + f'posts: [{{asset: long, account: "{account}", title: T}}]'
+    manifest = manifest.replace("long.mp4", 'long.mp4, public_url: "https://example.com/a"')
     errors = workspace.plan(manifest, FakeProbe(long_mp4=media)).errors
     assert all((e.asset, e.account) == ("long", account) for e in errors)
     return [e.rule for e in errors]

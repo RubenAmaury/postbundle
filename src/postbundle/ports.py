@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -30,11 +31,13 @@ class ProbeError(Exception):
 
 @dataclass(frozen=True)
 class Created:
-    """A post as it is on the network. `notes` are what the creator still has to know or do."""
+    """A post as it is on the network. `notes` are what the creator still has to know or do.
+    `network_id` is None when the network has the post but did not say its ID."""
 
-    network_id: str
+    network_id: str | None
     url: str | None
     notes: list[str]
+    status: Literal["draft", "public"] = "draft"
 
 
 class PublishError(Exception):
@@ -65,6 +68,9 @@ Checkpoint = dict[str, Any]
 
 class Publisher(Protocol):
     """Creates posts on one network (one adapter per network)."""
+
+    def holds(self, post: "PlannedPost") -> bool:
+        """Whether the network has no such mode, so the post waits in the journal for `publish`."""
 
     def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
         """The rule and the reason when this adapter cannot create the post as asked."""
@@ -103,6 +109,8 @@ class MediaProbe(Protocol):
 
 
 class Clock(Protocol):
-    """Time, so waiting is testable."""
+    """Time, so waiting is testable. `now` has its timezone."""
+
+    def now(self) -> datetime: ...
 
     def sleep(self, seconds: float) -> None: ...

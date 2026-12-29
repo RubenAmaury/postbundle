@@ -4,12 +4,14 @@ the fake networks and tokens in memory. postbundle itself has no switch that cou
 
 import os
 
+from fake_instagram import PAGE_TOKEN, instagram_at
 from fake_server import FakeClock, MemoryTokens
 from fake_tiktok import tiktok_at
 from fake_youtube import REFRESH_TOKEN, youtube_at
 
 from postbundle import wiring
 from postbundle.config import config_file
+from postbundle.instagram import Instagram
 from postbundle.tiktok import TikTok
 from postbundle.youtube import YouTube
 
@@ -25,5 +27,12 @@ def _tiktok() -> TikTok:
     return tiktok_at(os.environ["FAKE_TIKTOK_URL"], config_file(), tokens, FakeClock())
 
 
+def _instagram() -> Instagram:
+    tokens = MemoryTokens()
+    tokens.set("instagram:brand", PAGE_TOKEN)
+    return instagram_at(os.environ["FAKE_INSTAGRAM_URL"], config_file(), tokens, FakeClock())
+
+
 wiring.youtube = _youtube
+wiring.instagram = _instagram
 wiring.tiktok = _tiktok

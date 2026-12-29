@@ -92,6 +92,9 @@ class YouTube:
         self._tokens.set(account, refresh_token)
         return str(channels[0]["snippet"]["title"])
 
+    def holds(self, post: "PlannedPost") -> bool:
+        return False
+
     def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
         if post.mode != "draft":
             return (

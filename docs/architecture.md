@@ -23,19 +23,25 @@ There is no language model inside postbundle: the calling coding agent decides, 
 
 A bundle is untrusted input. YAML is limited to what JSON can say (no tags, aliases or duplicate keys), an asset must resolve to a file inside the bundle folder after following symlinks, and `ffprobe` gets each file on stdin, with only container formats allowed, so neither a file's name nor its content can make it open anything else.
 
-## Post, status, journal
+## Post, publish, status, journal
 
-`src/postbundle/posting.py` holds `post` and `status`. `post` asks every adapter whether it can create its posts before the first upload, so a bundle that cannot go out whole uploads nothing. It then creates them one by one; a failure is recorded with its reason and the rest go on. A lock on the journal keeps two runs from posting at once. `status` reads only the journal.
+`src/postbundle/posting.py` holds `post`, `publish` and `status`. `post` asks every adapter whether it can create its posts before the first upload, so a bundle that cannot go out whole uploads nothing. It then creates them one by one; a failure is recorded with its reason and the rest go on. A lock on the journal keeps two runs from posting at once. `status` reads only the journal.
 
 A post's idempotency key is bundle ID + asset path + account. While an adapter works it saves a `checkpoint` in the post's row (its own data, such as an upload session), and the next run hands it back, so an upload continues instead of starting over. An adapter that cannot tell whether the network has the post raises `OutcomeUnknown`: the post becomes `unknown`, and it is sent again only when the creator says it is not there (`retry_unknown`).
 
 A TikTok draft is a video sent to the creator's inbox; the API takes no caption, label or date with it, so the post's `notes` hold them for the creator to paste. TikTok makes one draft per upload address: a chunk whose answer was lost goes again to the same address, and once the last chunk has left only the creator's word opens a new one. The adapter asks TikTok for the draft's state for up to five minutes, and a video still being processed then is `unknown` until the next `post` asks again.
 
+An adapter whose network has no such mode (Instagram has no drafts and no dates) says so with `holds`. `post` then writes the post as `held`, calling no network, with a snapshot in the row's `held` column: the bundle's folder, the resolved post and the file's SHA-256. `publish` sends the snapshot, and only while the bundle still resolves to the same post and the file has the same digest; otherwise it refuses, and running `post` again holds the new version. A held row that is `uploading` or `unknown` keeps that status when it is held again, because it may be out.
+
+Instagram publishes in two steps: a container that Meta fills and processes, then the call that makes it public. The checkpoint says `publishing` from just before that call. If its answer is lost, the adapter asks for the container's status and never repeats the call by itself: `PUBLISHED` means it is out, `ERROR` and `EXPIRED` mean it never will be, and anything else is `OutcomeUnknown`. A container is used for 23 hours at most (Meta ends it at 24), and only for the same text and file.
+
+A new journal column is added when the journal is opened (`Journal._migrate`); existing rows stay.
+
 Transient errors get 5 tries with growing, random waits (`src/postbundle/retry.py`).
 
 ## Logins and tokens
 
-`src/postbundle/oauth.py` is the browser half of a login: a listener on 127.0.0.1, `state` and PKCE. TikTok wants two things its own way: the PKCE challenge in hex, and a callback path. It also ends a refresh token when it gives the next one, so the new one goes to the keychain before the new access token is used. The YouTube adapter sends a token only to `googleapis.com` over HTTPS, checked on every request because an upload's address comes from an answer. The TikTok adapter sends tokens only to its fixed API address, and the video only to `tiktokapis.com` over HTTPS, without a token (`src/postbundle/http_client.py` has the check both use). No config, bundle or environment variable changes where tokens go: the tests pass the fake server's address to the adapter's constructor, and the end-to-end test replaces `wiring.youtube` and `wiring.tiktok` in the launched process through a `sitecustomize` module (`tests/e2e/fake_wiring`).
+`src/postbundle/oauth.py` is the browser half of a login: a listener on 127.0.0.1, `state` and PKCE. TikTok wants two things its own way: the PKCE challenge in hex, and a callback path. It also ends a refresh token when it gives the next one, so the new one goes to the keychain before the new access token is used. Meta sends a login only to an `https` address, so for Instagram the creator copies the address the browser ended at, and `state` is checked there. What is kept is the Page's token, which has no end date. The Instagram adapter builds every address itself, on `graph.facebook.com` and `rupload.facebook.com`, and sends tokens only in headers and form bodies. The YouTube adapter sends a token only to `googleapis.com` over HTTPS, checked on every request because an upload's address comes from an answer. The TikTok adapter sends tokens only to its fixed API address, and the video only to `tiktokapis.com` over HTTPS, without a token (`src/postbundle/http_client.py` has the check both use). No config, bundle or environment variable changes where tokens go: the tests pass the fake server's address to the adapter's constructor, and the end-to-end test replaces each network's function in `wiring` in the launched process through a `sitecustomize` module (`tests/e2e/fake_wiring`).
 
 ## State
 

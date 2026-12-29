@@ -33,8 +33,15 @@ def main(argv: list[str] | None = None) -> int:
                 action="store_true",
                 help="send again a post that may be there already: look first that it is not",
             )
+    publish = commands.add_parser("publish", help="make a held post public, now")
+    publish.add_argument("post", help="<bundle ID>/<asset path>@<account>, as `status` prints it")
+    publish.add_argument(
+        "--retry-unknown",
+        action="store_true",
+        help="send again a post that may be public already: look first that it is not",
+    )
     auth = commands.add_parser("auth", help="connect an account, in the browser")
-    auth.add_argument("network", choices=["youtube", "tiktok"])
+    auth.add_argument("network", choices=["youtube", "instagram", "tiktok"])
     auth.add_argument("--account", required=True, help="its name in config.toml")
     commands.add_parser("mcp", help="run the MCP server over stdio")
     args = parser.parse_args(argv)
@@ -61,6 +68,18 @@ def main(argv: list[str] | None = None) -> int:
             posting.post(
                 args.bundle,
                 Ffprobe(),
+                config_file(),
+                state_dir(),
+                wiring.publishers(),
+                retry_unknown=args.retry_unknown,
+            )
+        )
+    if args.command == "publish":
+        from postbundle import posting, wiring
+
+        return _print_report(
+            posting.publish(
+                args.post,
                 config_file(),
                 state_dir(),
                 wiring.publishers(),
@@ -109,9 +128,26 @@ def _auth(account: str) -> int:
         print(f"Log in with the browser. If it does not open, go to:\n{url}", flush=True)
         webbrowser.open(url)
 
+    def log_in(url: str) -> str:
+        import readline  # noqa: F401  # without it a terminal cuts a pasted line at 1024 bytes
+
+        open_browser(url)
+        print(
+            "Meta ends the login at https://localhost/, a page that cannot open: that is expected."
+            "\nCopy its whole address from the address bar and paste it here.",
+            flush=True,
+        )
+        try:
+            return input("Address: ")
+        except EOFError:
+            return ""
+
     try:
-        adapter = wiring.tiktok() if account.startswith("tiktok:") else wiring.youtube()
-        name = adapter.connect(account, open_browser)
+        if account.startswith("instagram:"):
+            name = wiring.instagram().connect(account, log_in)
+        else:
+            adapter = wiring.tiktok() if account.startswith("tiktok:") else wiring.youtube()
+            name = adapter.connect(account, open_browser)
     except PublishError as error:
         _print(f"error  {account}  {error}")
         return 1
@@ -121,7 +157,8 @@ def _auth(account: str) -> int:
 
 def _print_report(report: "Report") -> int:
     for post in report.posts:
-        _print(f"{post.asset_path} -> {post.account}  {post.status}")
+        date = f"  {post.publish_at.isoformat()}" if post.publish_at else ""
+        _print(f"{post.asset_path} -> {post.account}  {post.status}{date}")
         for line in filter(None, [post.url, post.error, *post.notes]):
             _print(f"      {line}")
     failed = any(post.status in ("failed", "unknown") for post in report.posts)

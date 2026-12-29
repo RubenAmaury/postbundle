@@ -44,11 +44,24 @@ def post(bundle: Path, retry_unknown: bool = False) -> posting.Report:
     """Create the posts of a bundle (the absolute path of a folder with a post.yaml) on the
     creator's accounts, as `plan` lists them, and return each one's status, link and notes to pass
     on. Uploads the assets, so it can take long. When not `valid`, `errors` say why and nothing was
-    posted. Run it again to retry failed posts; the ones already there are skipped. A post with
-    status `unknown` may be there already: set `retry_unknown` only after the creator looked and
-    said it is not."""
+    posted. Instagram has no drafts or dates, so those posts are only `held` here until `publish`; a
+    post with mode `public` goes public. Run it again to retry failed posts and to hold edited ones
+    as they are now; the ones already there are skipped. A post with status `unknown` may be there
+    already: set `retry_unknown` only after the creator looked and said it is not."""
     return posting.post(
         bundle, Ffprobe(), config_file(), state_dir(), publishers(), retry_unknown=retry_unknown
+    )
+
+
+@server.tool()
+def publish(post: str, retry_unknown: bool = False) -> posting.Report:
+    """Make one held post public, now, whatever its date. Only when the creator asked for this post:
+    it cannot be undone from here. `post` is `<bundle_id>/<asset_path>@<account>`, from a report of
+    `post` or `status`, for example `launch/short.mp4@instagram:brand`. It goes out as it was held;
+    when the bundle changed since, nothing is sent and `errors` say so. A post with status `unknown`
+    may be public already: set `retry_unknown` only after the creator looked and said it is not."""
+    return posting.publish(
+        post, config_file(), state_dir(), publishers(), retry_unknown=retry_unknown
     )
 
 

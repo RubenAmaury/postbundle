@@ -96,6 +96,9 @@ class TikTok:
         ).get("user", {})
         return str(user.get("display_name", "an account without a name"))
 
+    def holds(self, post: "PlannedPost") -> bool:
+        return False
+
     def refusal(self, post: "PlannedPost") -> tuple[str, str] | None:
         return None  # `plan` already lets only draft videos through for TikTok
 

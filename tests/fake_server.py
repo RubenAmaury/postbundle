@@ -3,6 +3,7 @@
 import json
 import threading
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
 from urllib.parse import parse_qs, urlsplit
@@ -112,6 +113,11 @@ class MemoryTokens:
 class FakeClock:
     def __init__(self) -> None:
         self.waits_seconds: list[float] = []
+        self.time = datetime(2026, 12, 29, 12, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self.time
 
     def sleep(self, seconds: float) -> None:
         self.waits_seconds.append(seconds)
+        self.time += timedelta(seconds=seconds)
