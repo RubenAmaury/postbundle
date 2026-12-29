@@ -49,7 +49,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts", "release"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]  # smoke and e2e run the installed command: scripts/ci-local

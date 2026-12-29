@@ -2,9 +2,69 @@
 
 A local tool that takes a bundle (a folder of videos, shorts, images and text plus a `post.yaml`) and creates drafts, scheduled posts or posts on YouTube, Instagram and TikTok, for several accounts per network. Driven by a coding agent over MCP, or from the terminal. You bring your own developer apps and accounts; nothing is sent anywhere else.
 
-Status: in development, not released yet. macOS only.
+Status: in development, and no version is on PyPI yet. macOS only.
 
-## Commands so far
+## Install
+
+Needs [uv](https://docs.astral.sh/uv/) and `ffprobe` 6.0 or later (`brew install uv ffmpeg`).
+
+```sh
+uv tool install postbundle
+```
+
+`uvx postbundle <command>` runs it without installing. Until the first version is on PyPI, install it from this repository: `uv tool install git+https://github.com/RubenAmaury/postbundle`.
+
+## Quick start
+
+This checks and plans the [sample bundle](https://github.com/RubenAmaury/postbundle/tree/main/examples/sample-bundle): a long video, a short and an image for four made-up accounts. It uploads nothing and needs no developer app.
+
+```sh
+git clone --depth 1 https://github.com/RubenAmaury/postbundle
+cd postbundle
+mkdir -p ~/.config/postbundle
+cp -n examples/config.toml ~/.config/postbundle/config.toml  # keeps a config you already have
+postbundle doctor
+postbundle validate examples/sample-bundle
+postbundle plan examples/sample-bundle
+```
+
+For your own content, copy the sample folder, put your files in it, edit its `post.yaml`, and name your accounts in `~/.config/postbundle/config.toml`.
+
+## Use it from a coding agent
+
+Add the MCP server to your agent, then ask it to validate or plan a bundle by its full path. The first start downloads the package, so run `uvx postbundle version` once before.
+
+**Claude Code**
+
+```sh
+claude mcp add --scope user postbundle -- uvx postbundle mcp
+```
+
+**Claude Desktop**: Settings, Developer, Edit Config opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add this and restart Claude Desktop. A desktop app does not read your shell's `PATH`, so `command` is the full path that `which uvx` prints; with uv from Homebrew on Apple silicon it is this one:
+
+```json
+{
+  "mcpServers": {
+    "postbundle": {
+      "command": "/opt/homebrew/bin/uvx",
+      "args": ["postbundle", "mcp"],
+      "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
+    }
+  }
+}
+```
+
+`env` lets postbundle find `ffprobe`; use the folder that `which ffprobe` prints.
+
+**Codex**: in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.postbundle]
+command = "uvx"
+args = ["postbundle", "mcp"]
+```
+
+## Commands
 
 - `postbundle version`: the installed version.
 - `postbundle doctor`: checks that `ffprobe` is installed and the config directory (`~/.config/postbundle/`) is readable, with a fix for each failing check.
@@ -16,9 +76,9 @@ Status: in development, not released yet. macOS only.
 
 ## Bundles
 
-A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle](examples/sample-bundle/post.yaml) is a full one, and [docs/post.schema.json](docs/post.schema.json) describes every field (editors with a YAML language server complete and check it from the comment on the sample's first line).
+A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle](https://github.com/RubenAmaury/postbundle/blob/main/examples/sample-bundle/post.yaml) is a full one, and [docs/post.schema.json](https://github.com/RubenAmaury/postbundle/blob/main/docs/post.schema.json) describes every field (editors with a YAML language server complete and check it from the comment on the sample's first line).
 
-- **Accounts** are `network:name`, listed in `~/.config/postbundle/config.toml` as `[accounts.<network>.<name>]` tables ([example](examples/config.toml)).
+- **Accounts** are `network:name`, listed in `~/.config/postbundle/config.toml` as `[accounts.<network>.<name>]` tables ([example](https://github.com/RubenAmaury/postbundle/blob/main/examples/config.toml)).
 - **Metadata** comes from `defaults`, then `networks`, then `accounts`, then the post itself; the last one that sets a field wins, and `null` clears it. `description` is the caption on Instagram and TikTok.
 - **Variables** are names you choose under `variables` at any of those levels, written `{{name}}` in a title, description or tag. Quote a text that starts with one.
 - **Mode** is set on each post: `draft` (the default), `scheduled` (needs `publish_at`, with its timezone) or `public`. TikTok takes only drafts.
@@ -28,6 +88,6 @@ A bundle is a folder with its assets and a `post.yaml`. [examples/sample-bundle]
 
 ## Develop
 
-Needs [uv](https://docs.astral.sh/uv/) and `ffprobe` (`brew install ffmpeg`). `uv sync`, then `scripts/ci-local` runs every test layer. See [AGENTS.md](AGENTS.md).
+Needs [uv](https://docs.astral.sh/uv/) and `ffprobe` (`brew install ffmpeg`). `uv sync`, then `scripts/ci-local` runs every test layer. See [AGENTS.md](https://github.com/RubenAmaury/postbundle/blob/main/AGENTS.md).
 
 License: MIT.

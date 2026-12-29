@@ -36,7 +36,7 @@ Tests sit at two seams: the core's public functions called with a bundle on disk
 | Layer | Here |
 | --- | --- |
 | Unit | pytest, `tests/unit` |
-| Smoke | the installed command runs `version`, `doctor`, and `validate` and `plan` on `examples/sample-bundle`, `tests/smoke` |
+| Smoke | the installed command runs `version`, `doctor`, and `validate` and `plan` on `examples/sample-bundle`; the built package holds nothing of the maintainers', `tests/smoke` |
 | End-to-end | a real MCP client launches the installed `postbundle mcp` over stdio, `tests/e2e` |
 | Load | dropped: postbundle is a local CLI with no service, so there is no endpoint to load |
 

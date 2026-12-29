@@ -82,17 +82,20 @@ def main() -> int:
             layer("typecheck", ["uv", "run", "mypy"]),
             pytest("unit", "tests/unit"),
         ]
-        venv = tmp_path / "venv"
+        venv, dist = tmp_path / "venv", tmp_path / "dist"
         installed = (
-            run(["uv", "build", "--wheel", "--out-dir", str(tmp_path / "dist")])
+            run(["uv", "build", "--out-dir", str(dist)])
             and run(["uv", "venv", "--quiet", str(venv)])
             and run(["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python"),
-                     *map(str, (tmp_path / "dist").glob("*.whl"))])
+                     *map(str, dist.glob("*.whl"))])
         )
         if not installed:
             report({"layer": "install", "passed": False, "duration_seconds": 0})
             return 1
-        system_env = ENV | {"POSTBUNDLE_BIN": str(venv / "bin" / "postbundle")}
+        system_env = ENV | {
+            "POSTBUNDLE_BIN": str(venv / "bin" / "postbundle"),
+            "POSTBUNDLE_DIST": str(dist),
+        }
         results += [
             pytest("smoke", "tests/smoke", system_env),
             pytest("e2e", "tests/e2e", system_env),
