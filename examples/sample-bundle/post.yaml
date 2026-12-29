@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/RubenAmaury/postbundle/main/docs/post.schema.json
+id: sample
+
+assets:
+  long: {path: long.mp4}
+  short: {path: short.mp4}
+  cover: {path: cover.jpg, public_url: "https://example.com/cover.jpg"}
+
+# Every post starts from here; networks, accounts and the post itself override it, in that order.
+defaults:
+  title: "{{product}}: a sample video"
+  description: "All about {{product}}."
+  ai_generated: true
+  variables: {product: Sample product}
+
+networks:
+  youtube: {category: 28, made_for_kids: false, paid_placement: false, tags: [sample, "{{product}}"]}
+
+accounts:
+  "youtube:es":
+    title: "{{product}}: un video de ejemplo"
+    description: "Todo sobre {{product}}."
+    variables: {product: Producto de ejemplo}
+
+posts:
+  - {asset: long, account: "youtube:es"}
+  - {asset: long, account: "youtube:en", mode: scheduled, publish_at: 2035-01-15T09:00:00-05:00}
+  - {asset: short, account: "youtube:en", mode: public, privacy: unlisted, title: A sample short}
+  - {asset: short, account: "instagram:brand"}
+  - {asset: cover, account: "instagram:brand", description: A sample image}
+  - {asset: short, account: "tiktok:brand"}

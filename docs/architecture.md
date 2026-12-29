@@ -17,9 +17,15 @@ The CLI (`src/postbundle/cli.py`) and the MCP server (`src/postbundle/mcp_server
 
 There is no language model inside postbundle: the calling coding agent decides, postbundle executes deterministically.
 
+## Bundle, plan, rules
+
+`src/postbundle/manifest.py` holds the manifest's pydantic models, the source of the published JSON Schema (`docs/post.schema.json`; a unit test fails when they differ). `src/postbundle/bundle.py` resolves each post and returns a `Plan`: posts and errors together. `validate` is the same run without the posts, so the two can never disagree, and nothing may be uploaded from a plan that is not `valid`. Each network's limits are a table in `src/postbundle/rules.py`, with their sources.
+
+A bundle is untrusted input. YAML is limited to what JSON can say (no tags, aliases or duplicate keys), an asset must resolve to a file inside the bundle folder after following symlinks, and `ffprobe` gets each file on stdin, with only container formats allowed, so neither a file's name nor its content can make it open anything else.
+
 ## State
 
-- User config (accounts, the user's own app client IDs): `$XDG_CONFIG_HOME/postbundle/`, default `~/.config/postbundle/`.
+- User config (accounts, the user's own app client IDs): `$XDG_CONFIG_HOME/postbundle/config.toml`, default `~/.config/postbundle/config.toml`.
 - Journal: SQLite under `~/.local/state/postbundle/`.
 - Tokens: only in the OS keychain, never in files.
 
@@ -30,7 +36,7 @@ Tests sit at two seams: the core's public functions called with a bundle on disk
 | Layer | Here |
 | --- | --- |
 | Unit | pytest, `tests/unit` |
-| Smoke | the installed command runs `version` and `doctor`, `tests/smoke` |
+| Smoke | the installed command runs `version`, `doctor`, and `validate` and `plan` on `examples/sample-bundle`, `tests/smoke` |
 | End-to-end | a real MCP client launches the installed `postbundle mcp` over stdio, `tests/e2e` |
 | Load | dropped: postbundle is a local CLI with no service, so there is no endpoint to load |
 

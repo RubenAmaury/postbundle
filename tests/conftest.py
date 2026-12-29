@@ -19,3 +19,17 @@ def postbundle_bin() -> str:
     path = os.environ.get("POSTBUNDLE_BIN") or str(Path(sys.prefix) / "bin" / "postbundle")
     assert Path(path).is_file(), f"no postbundle command at {path}"
     return path
+
+
+@pytest.fixture
+def sample_bundle() -> Path:
+    return Path(__file__).parents[1] / "examples" / "sample-bundle"
+
+
+@pytest.fixture
+def sample_config_home(tmp_path: Path) -> Path:
+    """An $XDG_CONFIG_HOME with the accounts the sample bundle posts to."""
+    config = tmp_path / "config-home" / "postbundle" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text((Path(__file__).parents[1] / "examples" / "config.toml").read_text())
+    return config.parents[1]

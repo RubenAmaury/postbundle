@@ -1,0 +1,5 @@
+# Goes in ~/.config/postbundle/config.toml: one table per account, [accounts.<network>.<name>].
+[accounts.youtube.es]
+[accounts.youtube.en]
+[accounts.instagram.brand]
+[accounts.tiktok.brand]

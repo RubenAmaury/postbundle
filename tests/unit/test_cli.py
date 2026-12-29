@@ -63,3 +63,54 @@ def test_doctor_fails_an_unreadable_config_dir(
     finally:
         config_dir.chmod(0o700)
     assert "fail  config directory" in capsys.readouterr().out
+
+
+def _bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str) -> str:
+    """A bundle with one video, and an `ffprobe` that calls it a 10-second 1080p MP4."""
+    _fake_ffprobe(tmp_path / "bin")
+    (tmp_path / "bin" / "ffprobe").write_text(
+        """#!/bin/sh
+echo '{"streams": [{"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080}],
+       "format": {"format_name": "mov,mp4", "duration": "10"}}'
+"""
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "postbundle").mkdir(parents=True)
+    (tmp_path / "config" / "postbundle" / "config.toml").write_text("[accounts.youtube.es]")
+    (tmp_path / "long.mp4").touch()
+    (tmp_path / "post.yaml").write_text(
+        "id: launch\nassets: {long: {path: long.mp4}}\n"
+        f'posts: [{{asset: long, account: "youtube:es", title: "{title}", mode: scheduled, '
+        "publish_at: 2035-01-15T09:00:00-05:00}]"
+    )
+    return str(tmp_path)
+
+
+def test_validate_and_plan_print_a_valid_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, "Launch")
+    assert main(["validate", bundle]) == 0
+    assert capsys.readouterr().out == "valid\n"
+
+    assert main(["plan", bundle]) == 0
+    out = capsys.readouterr().out
+    assert "long -> youtube:es  scheduled  2035-01-15T09:00:00-05:00" in out
+    assert "title: Launch" in out
+
+
+def test_validate_and_plan_print_each_error_and_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, "x" * 101)
+    for command in ("validate", "plan"):
+        assert main([command, bundle]) == 1
+        assert "error  long -> youtube:es  title_length: " in capsys.readouterr().out
+
+
+def test_plan_prints_no_terminal_control_sequences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["plan", _bundle(tmp_path, monkeypatch, r"a\e[2Jb\nc")]) == 0
+    assert "title: a?[2Jb\n      c\n" in capsys.readouterr().out

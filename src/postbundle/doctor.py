@@ -3,7 +3,8 @@
 import os
 import shutil
 from dataclasses import dataclass
-from pathlib import Path
+
+from postbundle.config import config_dir
 
 
 @dataclass(frozen=True)
@@ -11,11 +12,6 @@ class Check:
     name: str
     passed: bool
     hint: str = ""
-
-
-def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "postbundle"
 
 
 def run_checks() -> list[Check]:

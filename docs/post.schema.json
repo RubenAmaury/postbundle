@@ -1,0 +1,453 @@
+{
+  "$defs": {
+    "Asset": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The file, relative to the bundle folder and inside it.",
+          "title": "Path",
+          "type": "string"
+        },
+        "public_url": {
+          "anyOf": [
+            {
+              "pattern": "^https://\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the same file is already public. Instagram takes an image only by URL.",
+          "title": "Public Url"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "Asset",
+      "type": "object"
+    },
+    "Layer": {
+      "additionalProperties": false,
+      "description": "Metadata at one level. The post wins over its account, then its network, then defaults.",
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The video's title on YouTube.",
+          "title": "Title"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's description; the caption on Instagram and TikTok.",
+          "title": "Description"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's keyword tags.",
+          "title": "Tags"
+        },
+        "ai_generated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The network's AI-generated label.",
+          "title": "Ai Generated"
+        },
+        "made_for_kids": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: directed at children.",
+          "title": "Made For Kids"
+        },
+        "paid_placement": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Contains paid product placement.",
+          "title": "Paid Placement"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's category ID, for example 28 for Science & Technology.",
+          "title": "Category"
+        },
+        "playlist": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: ID of the playlist to add it to.",
+          "title": "Playlist"
+        },
+        "privacy": {
+          "anyOf": [
+            {
+              "enum": [
+                "private",
+                "unlisted",
+                "public"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: who sees the video once it is live. A draft is always private and a scheduled post goes public; only `mode: public` can be `unlisted`.",
+          "title": "Privacy"
+        },
+        "variables": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "default": {},
+          "description": "Values for {{name}} in title, description and tags; names are yours.",
+          "title": "Variables",
+          "type": "object"
+        }
+      },
+      "title": "Layer",
+      "type": "object"
+    },
+    "Post": {
+      "additionalProperties": false,
+      "description": "One asset going to one account.",
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The video's title on YouTube.",
+          "title": "Title"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's description; the caption on Instagram and TikTok.",
+          "title": "Description"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's keyword tags.",
+          "title": "Tags"
+        },
+        "ai_generated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The network's AI-generated label.",
+          "title": "Ai Generated"
+        },
+        "made_for_kids": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: directed at children.",
+          "title": "Made For Kids"
+        },
+        "paid_placement": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Contains paid product placement.",
+          "title": "Paid Placement"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube's category ID, for example 28 for Science & Technology.",
+          "title": "Category"
+        },
+        "playlist": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: ID of the playlist to add it to.",
+          "title": "Playlist"
+        },
+        "privacy": {
+          "anyOf": [
+            {
+              "enum": [
+                "private",
+                "unlisted",
+                "public"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: who sees the video once it is live. A draft is always private and a scheduled post goes public; only `mode: public` can be `unlisted`.",
+          "title": "Privacy"
+        },
+        "variables": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "default": {},
+          "description": "Values for {{name}} in title, description and tags; names are yours.",
+          "title": "Variables",
+          "type": "object"
+        },
+        "asset": {
+          "description": "The asset's name under `assets`.",
+          "title": "Asset",
+          "type": "string"
+        },
+        "account": {
+          "description": "An account from the user's config, as network:name.",
+          "pattern": "^(youtube|instagram|tiktok):[A-Za-z0-9_-]+$",
+          "title": "Account",
+          "type": "string"
+        },
+        "mode": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "scheduled",
+            "public"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "publish_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 8601 with its timezone; only with `mode: scheduled`.",
+          "title": "Publish At"
+        }
+      },
+      "required": [
+        "asset",
+        "account"
+      ],
+      "title": "Post",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A postbundle bundle: its assets and the posts to create from them.",
+  "properties": {
+    "id": {
+      "description": "Names the bundle in the journal. Changing it makes every post a new one.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "assets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Asset"
+      },
+      "title": "Assets",
+      "type": "object"
+    },
+    "defaults": {
+      "$ref": "#/$defs/Layer",
+      "default": {
+        "title": null,
+        "description": null,
+        "tags": null,
+        "ai_generated": null,
+        "made_for_kids": null,
+        "paid_placement": null,
+        "category": null,
+        "playlist": null,
+        "privacy": null,
+        "variables": {}
+      }
+    },
+    "networks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Layer"
+      },
+      "default": {},
+      "propertyNames": {
+        "enum": [
+          "youtube",
+          "instagram",
+          "tiktok"
+        ]
+      },
+      "title": "Networks",
+      "type": "object"
+    },
+    "accounts": {
+      "default": {},
+      "patternProperties": {
+        "^(youtube|instagram|tiktok):[A-Za-z0-9_-]+$": {
+          "$ref": "#/$defs/Layer"
+        }
+      },
+      "propertyNames": {
+        "description": "An account from the user's config, as network:name."
+      },
+      "title": "Accounts",
+      "type": "object"
+    },
+    "posts": {
+      "items": {
+        "$ref": "#/$defs/Post"
+      },
+      "minItems": 1,
+      "title": "Posts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "assets",
+    "posts"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}
